@@ -1,0 +1,56 @@
+return {
+	Title = "w_w",
+	Version = "2.0.0",
+	ToggleKey = Enum.KeyCode.RightControl,
+	WindowSize = Vector2.new(720, 600),
+
+	RootFolder = "w_w",
+	ConfigFolder = "w_w/v2/configs",
+
+	AnimationLogger = {
+		SaveFolder = "w_w/animations",
+		ScanFolder = "Auto",
+		MaxDropdownItems = 60,
+		RefreshInterval = 0.5,
+	},
+
+	AutoReact = {
+		Folder = "w_w/reactions",
+		Range = 18,
+		Lead = 0.08,
+		LearnWindow = 1.5,
+		Cooldown = 0.08,
+		MaxSamples = 8,
+		HitboxModule = "ReplicatedStorage.Shared.Utils.HitboxUtils",
+		EffectRemote = "ReplicatedStorage.Network.Effect",
+		EventFolder = "w_w/events",
+		HitboxPadding = 2,
+		IgnoreIds = {
+			"121635483511257",
+			"119078964753417",
+			"71635041974259",
+			"108388916729796",
+			"106901274547867",
+			"88279299074329",
+			"127260149238995",
+			"77236094669435",
+			"79146253676747",
+			"88465360825835",
+			"80398103029770",
+			"95234356640418",
+			"82078928670832",
+			"124737217888258",
+			"102975623657051",
+			"106234045227968",
+			"78215777712681",
+			"99671354490461",
+			"92634681743287",
+			"94645292822450",
+			"82308589095236",
+		},
+		Keys = { 
+			Parry = "F", 
+			Dash = "Q" 
+		},
+	},
+}
