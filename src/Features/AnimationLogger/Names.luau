@@ -82,6 +82,8 @@ function Names.add(inst)
 	return added
 end
 
+Names.idOf = idOf
+
 function Names.get(id)
 	return Names.map[id]
 end

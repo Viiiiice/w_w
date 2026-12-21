@@ -26,6 +26,11 @@ return {
 		EffectRemote = "ReplicatedStorage.Network.Effect",
 		EventFolder = "w_w/events",
 		HitboxPadding = 2,
+		HitboxViewRange = 250,
+		GameHitboxForward = 0.5,
+		MoveData = "ReplicatedStorage.Info.Components",
+		WeaponData = "ReplicatedStorage.Info.Weapons",
+		MoveAnimations = "ReplicatedStorage.Assets.Animations",
 		IgnoreIds = {
 			"121635483511257",
 			"119078964753417",

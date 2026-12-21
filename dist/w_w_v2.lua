@@ -1,8 +1,8 @@
 -- w_w v2, bundled by build.py. Edit src/ instead.
-local __modules, __cache = {}, {}
+local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
-		error("require expects a module path", 2)
+		return __load(name)
 	end
 	local cached = __cache[name]
 	if cached ~= nil then
@@ -49,6 +49,11 @@ return {
 		EffectRemote = "ReplicatedStorage.Network.Effect",
 		EventFolder = "w_w/events",
 		HitboxPadding = 2,
+		HitboxViewRange = 250,
+		GameHitboxForward = 0.5,
+		MoveData = "ReplicatedStorage.Info.Components",
+		WeaponData = "ReplicatedStorage.Info.Weapons",
+		MoveAnimations = "ReplicatedStorage.Assets.Animations",
 		IgnoreIds = {
 			"121635483511257",
 			"119078964753417",
@@ -418,6 +423,8 @@ function Names.add(inst)
 
 	return added
 end
+
+Names.idOf = idOf
 
 function Names.get(id)
 	return Names.map[id]
@@ -3369,6 +3376,7 @@ local Tracker = require("Features/AnimationLogger/Tracker")
 local Reactions = require("Features/AutoReact/Reactions")
 local Hitboxes = require("Features/AutoReact/Hitboxes")
 local HitboxView = require("Features/AutoReact/HitboxView")
+local GameMoves = require("Features/AutoReact/GameMoves")
 
 local Players = Services.Players
 local RunService = Services.RunService
@@ -3381,6 +3389,7 @@ local Engine = {
 		enabled = false,
 		learn = false,
 		useLearned = true,
+		useGameMoves = true,
 		learnAction = "Parry",
 		range = Config.AutoReact.Range,
 		lead = Config.AutoReact.Lead,
@@ -3532,11 +3541,8 @@ local function insideHitbox(model, hit)
 	if not mine or not theirs then
 		return false
 	end
-	local o, sz = hit.offset, hit.size
-	local center = theirs.CFrame * CFrame.new(o[1], o[2], o[3])
-	local p = center:PointToObjectSpace(mine.Position)
-	local pad = Engine.settings.hitboxPadding
-	return math.abs(p.X) <= sz[1] / 2 + pad and math.abs(p.Y) <= sz[2] / 2 + pad + 2 and math.abs(p.Z) <= sz[3] / 2 + pad
+
+	return Reactions.inside(Reactions.hitCFrame(theirs, hit), hit, mine.Position, Engine.settings.hitboxPadding)
 end
 
 local HIT_BEFORE = 0.35
@@ -3602,14 +3608,19 @@ local function advance(w, now)
 	end
 
 	local track = w.track
+	local playing = track.IsPlaying
+	if not playing and s.cancelOnFeint and now - w.start > 0.05 then
+		return true
+	end
+
 	local position
-	if track.IsPlaying then
+	if w.elapsed then
+		position = w.elapsed + now - w.start
+	elseif playing then
 		position = track.TimePosition
 		w.speed = trackSpeed(track)
 		w.position, w.at = position, now
 		w.deadline = math.max(w.deadline, now + (w.markers[#w.markers].t - position) / w.speed + 1)
-	elseif s.cancelOnFeint and now - w.start > 0.05 then
-		return true
 	else
 		position = w.position + (now - w.at) * w.speed
 	end
@@ -3638,15 +3649,16 @@ local function step()
 	end
 end
 
-local function watch(model, track, r)
+local function watch(model, track, r, elapsed)
 	local markers = table.clone(r.markers)
-	local speed = trackSpeed(track)
+	local speed = elapsed and 1 or trackSpeed(track)
 	local now = os.clock()
 	local w = {
 		model = model,
 		track = track,
 		reaction = r,
 		markers = markers,
+		elapsed = elapsed,
 		next = 1,
 		start = now,
 		at = now,
@@ -3675,7 +3687,16 @@ local function prune(now)
 	end
 end
 
-local function onPlayed(trove, model, track, rawId)
+function Engine.reactionFor(id)
+	local r = Reactions.get(id)
+	if (not r or #r.markers == 0) and Engine.settings.useGameMoves then
+		return GameMoves.reaction(id) or r
+	end
+
+	return r
+end
+
+local function onPlayed(model, track, rawId)
 	if model == LocalPlayer.Character then
 		return
 	end
@@ -3684,15 +3705,22 @@ local function onPlayed(trove, model, track, rawId)
 		return
 	end
 	local id = Reactions.cleanId(rawId)
-	local known = id and Reactions.get(id)
-	local reach = s.useHitboxes and Reactions.reach(known, s.hitboxPadding) or 0
-	if distanceTo(model) > math.max(s.range, reach) then
-		return
-	end
-
 	if not id or Reactions.isIgnored(id) then
 		return
 	end
+
+	local r = Engine.reactionFor(id)
+	local elapsed = r and r.realTime and track.TimePosition / trackSpeed(track) or nil
+	local distance = distanceTo(model)
+	if HitboxView.enabled and r and r.hits and distance <= HitboxView.range then
+		HitboxView.follow(model, track, r, s.hitboxPadding, elapsed)
+	end
+
+	local reach = s.useHitboxes and Reactions.reach(r, s.hitboxPadding) or 0
+	if distance > math.max(s.range, reach) then
+		return
+	end
+
 	local now = os.clock()
 	if wasHit(model, now) then
 		return
@@ -3701,21 +3729,6 @@ local function onPlayed(trove, model, track, rawId)
 	if s.learn and not track.Looped then
 		prune(os.clock())
 		table.insert(pending, { id = id, model = model, track = track, start = os.clock() })
-	end
-
-	local r = Reactions.get(id)
-	if HitboxView.enabled and r and r.hits then
-		local viewSpeed = trackSpeed(track)
-		for _, h in ipairs(r.hits) do
-			local thread
-			thread = task.delay(math.max(0, h.t / viewSpeed - 0.12), function()
-				trove:Remove(thread, true)
-				if track.IsPlaying then
-					HitboxView.show(model, h, 0.3, s.hitboxPadding)
-				end
-			end)
-			trove:Add(thread)
-		end
 	end
 
 	if not s.enabled then
@@ -3728,7 +3741,7 @@ local function onPlayed(trove, model, track, rawId)
 		return
 	end
 
-	watch(model, track, r)
+	watch(model, track, r, elapsed)
 end
 
 local function onDamaged()
@@ -3790,6 +3803,7 @@ end
 
 function Engine.start(trove)
 	Reactions.load()
+	GameMoves.load()
 
 	Hitboxes.start(trove)
 	trove:Connect(Hitboxes.Recorded, function(id, t, size, offset)
@@ -3803,11 +3817,8 @@ function Engine.start(trove)
 		end
 	end)
 
-	local threads = trove:Extend()
 	watchTrove = trove:Extend()
-	trove:Connect(Tracker.Played, function(model, track, rawId)
-		onPlayed(threads, model, track, rawId)
-	end)
+	trove:Connect(Tracker.Played, onPlayed)
 
 	local charTrove = trove:Extend()
 	trove:Connect(LocalPlayer.CharacterAdded, function(character)
@@ -3837,22 +3848,174 @@ end
 return Engine
 end
 
+__modules["Features/AutoReact/GameMoves"] = function()
+local Config = require("Config")
+local Path = require("Util/Path")
+local Names = require("Features/AnimationLogger/Names")
+
+local GameMoves = {
+	count = 0,
+	animations = 0,
+	forward = Config.AutoReact.GameHitboxForward,
+}
+
+local moves
+local weapons
+local byId = {}
+local cache = {}
+
+local function loadData(path)
+	local module = Path.find(path)
+	if not module or not module:IsA("ModuleScript") then
+		return nil
+	end
+
+	local ok, data = pcall(require, module)
+
+	return ok and type(data) == "table" and data or nil
+end
+
+local function isMove(name)
+	local move = moves and moves[name]
+
+	return type(move) == "table" and typeof(move.Hitbox) == "Vector3"
+end
+
+local function weaponStats(weapon, name)
+	local info = weapon and weapons and weapons[weapon]
+	local stats = type(info) == "table" and info.BreathingStats
+	if type(stats) ~= "table" then
+		return 1, 0
+	end
+
+	local scale = tonumber(stats.HitboxSizeMultiplier) or 1
+	if type(stats.GetHitboxSizeMultiplier) == "function" then
+		local ok, value = pcall(stats.GetHitboxSizeMultiplier, { components = { name } })
+		scale = ok and tonumber(value) or scale
+	end
+
+	local setbacks = stats.ComponentHitboxSetbackFractions
+	local setback = type(setbacks) == "table" and tonumber(setbacks[name]) or 0
+
+	return scale, setback
+end
+
+function GameMoves.load()
+	table.clear(byId)
+	table.clear(cache)
+	GameMoves.count, GameMoves.animations = 0, 0
+
+	moves = loadData(Config.AutoReact.MoveData)
+	local weaponData = loadData(Config.AutoReact.WeaponData)
+	weapons = weaponData and type(weaponData.List) == "table" and weaponData.List or nil
+
+	local folder = Path.find(Config.AutoReact.MoveAnimations)
+	if not moves or not folder then
+		return false
+	end
+
+	local overrides = folder:FindFirstChild("StyleAnimOverrides")
+	local found = {}
+	for _, anim in folder:GetDescendants() do
+		if anim:IsA("Animation") and isMove(anim.Name) then
+			local weapon = overrides and anim:IsDescendantOf(overrides) and anim.Parent.Name or nil
+			local values = { anim.AnimationId }
+			for _, value in anim:GetAttributes() do
+				table.insert(values, value)
+			end
+
+			for _, value in values do
+				local id = Names.idOf(value)
+				if id and (not byId[id] or weapon) then
+					byId[id] = {
+						name = anim.Name,
+						weapon = weapon
+					}
+				end
+			end
+
+			found[anim.Name] = true
+		end
+	end
+
+	for _ in byId do
+		GameMoves.animations += 1
+	end
+	for _ in found do
+		GameMoves.count += 1
+	end
+
+	return GameMoves.count > 0
+end
+
+function GameMoves.setForward(value)
+	GameMoves.forward = value
+	table.clear(cache)
+end
+
+function GameMoves.reaction(id)
+	local r = cache[id]
+	if r then
+		return r
+	end
+
+	local entry = byId[id]
+	if not entry then
+		return nil
+	end
+
+	local move = moves[entry.name]
+	local scale, setback = weaponStats(entry.weapon, entry.name)
+	local size = math.max(move.Hitbox.X, move.Hitbox.Y, move.Hitbox.Z) * scale
+	local t = tonumber(move.Windup) or 0.3
+	r = {
+		name = entry.weapon and (entry.weapon .. " / " .. entry.name) or entry.name,
+		game = true,
+		realTime = true,
+		markers = {
+			{ t = t, action = "Parry" }
+		},
+		hits = {
+			{
+				t = t,
+				shape = "Ball",
+				size = { size, size, size },
+				offset = { 0, 0, -size * math.max(0, GameMoves.forward - setback) }
+			}
+		}
+	}
+	cache[id] = r
+
+	return r
+end
+
+return GameMoves
+end
+
 __modules["Features/AutoReact/HitboxView"] = function()
 local Services = require("Util/Services")
+local Config = require("Config")
 local Trove = require("Packages/Trove")
+local Reactions = require("Features/AutoReact/Reactions")
 
 local RunService = Services.RunService
 local LocalPlayer = Services.Players.LocalPlayer
 
 local HitboxView = {
 	enabled = false,
+	range = Config.AutoReact.HitboxViewRange,
+	transparency = 0.3,
+	colors = {
+		inside = Color3.fromRGB(255, 70, 70),
+		outside = Color3.fromRGB(110, 180, 255),
+		mine = Color3.fromRGB(80, 220, 120)
+	}
 }
 
-local COLORS = {
-	inside = Color3.fromRGB(255, 60, 60),
-	outside = Color3.fromRGB(255, 200, 60),
-	mine = Color3.fromRGB(80, 220, 120),
-}
+local SHOW_BEFORE = 0.6
+local SHOW_AFTER = 0.15
+local MAX_TIME = 5
+local MAX_ACTIVE = 32
 
 local folder
 local pool = {}
@@ -3863,62 +4026,129 @@ local function rootOf(model)
 	return model and (model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart)
 end
 
-local function getBox()
+local function takeBox(entry)
 	local box = table.remove(pool)
-	if box and box.Parent then
-		return box
+	if not box or not box.Parent then
+		if not folder or not folder.Parent then
+			folder = Instance.new("Folder")
+			folder.Name = "w_wHitboxes"
+			folder.Parent = workspace.CurrentCamera
+		end
+
+		box = Instance.new("Part")
+		box.Anchored = true
+		box.CanCollide = false
+		box.CanQuery = false
+		box.CanTouch = false
+		box.CastShadow = false
+		box.Material = Enum.Material.ForceField
+		box.Parent = folder
 	end
-	if not folder or not folder.Parent then
-		folder = Instance.new("Folder")
-		folder.Name = "w_wHitboxes"
-		folder.Parent = workspace.CurrentCamera
-	end
-	box = Instance.new("Part")
-	box.Anchored = true
-	box.CanCollide = false
-	box.CanQuery = false
-	box.CanTouch = false
-	box.CastShadow = false
-	box.Material = Enum.Material.ForceField
-	box.Transparency = 0.2
-	box.Parent = folder
+
+	local size = entry.hit.size
+	box.Shape = entry.hit.shape == "Ball" and Enum.PartType.Ball or Enum.PartType.Block
+	box.Size = Vector3.new(size[1], size[2], size[3])
+	box.Transparency = HitboxView.transparency
+	entry.box = box
+
 	return box
 end
 
-local function release(entry)
-	entry.box.CFrame = CFrame.new(0, -10000, 0)
-	table.insert(pool, entry.box)
+local function dropBox(entry)
+	local box = entry.box
+	if box then
+		box.CFrame = CFrame.new(0, -10000, 0)
+		table.insert(pool, box)
+		entry.box = nil
+	end
 end
 
-local function inside(cf, size, position, padding)
-	local p = cf:PointToObjectSpace(position)
-	return math.abs(p.X) <= size.X / 2 + padding
-		and math.abs(p.Y) <= size.Y / 2 + padding + 2
-		and math.abs(p.Z) <= size.Z / 2 + padding
+local function status(entry, now)
+	if now >= entry.expires then
+		return "done"
+	end
+
+	local track = entry.track
+	if not track then
+		return "show"
+	end
+
+	if not track.IsPlaying then
+		return "done"
+	end
+
+	local position = entry.started and now - entry.started or track.TimePosition
+	if position > entry.to then
+		return "done"
+	end
+
+	return position >= entry.from and "show" or "wait"
 end
 
 local function step()
 	local now = os.clock()
 	local mine = rootOf(LocalPlayer.Character)
+	local colors = HitboxView.colors
+
 	for i = #active, 1, -1 do
 		local entry = active[i]
 		local root = rootOf(entry.model)
-		if now >= entry.expires or not root then
+		local current = root and status(entry, now) or "done"
+
+		if current == "done" then
 			table.remove(active, i)
-			release(entry)
+			dropBox(entry)
+		elseif current == "wait" then
+			dropBox(entry)
 		else
-			local cf = root.CFrame * CFrame.new(entry.offset)
-			entry.box.CFrame = cf
-			if entry.color then
-				entry.box.Color = entry.color
-			else
-				local hit = mine and inside(cf, entry.size, mine.Position, entry.padding)
-				entry.box.Color = hit and COLORS.inside or COLORS.outside
+			local box = entry.box or takeBox(entry)
+			local cf = Reactions.hitCFrame(root, entry.hit)
+			box.CFrame = cf
+
+			local color = entry.color
+			if not color then
+				local inside = mine and Reactions.inside(cf, entry.hit, mine.Position, entry.padding)
+				color = inside and colors.inside or colors.outside
+			end
+			if box.Color ~= color then
+				box.Color = color
 			end
 		end
 	end
+
 	if #active == 0 then
 		trove:Set("step", nil)
+	end
+end
+
+local function add(entry)
+	if #active >= MAX_ACTIVE then
+		return
+	end
+
+	table.insert(active, entry)
+	if not trove:Get("step") then
+		trove:Set("step", RunService.Heartbeat:Connect(step))
+	end
+end
+
+function HitboxView.follow(model, track, r, padding, elapsed)
+	if not HitboxView.enabled then
+		return
+	end
+
+	local now = os.clock()
+	for _, hit in r.hits do
+		add({
+			model = model,
+			track = track,
+			hit = hit,
+			from = hit.t - SHOW_BEFORE,
+			to = hit.t + SHOW_AFTER,
+			started = elapsed and now - elapsed,
+			expires = now + MAX_TIME,
+			padding = padding or 0
+		})
 	end
 end
 
@@ -3926,33 +4156,37 @@ function HitboxView.show(model, hit, duration, padding, mine)
 	if not HitboxView.enabled then
 		return
 	end
-	local box = getBox()
-	local size = Vector3.new(hit.size[1], hit.size[2], hit.size[3])
-	box.Size = size
-	table.insert(active, {
+
+	add({
 		model = model,
-		box = box,
-		size = size,
-		offset = Vector3.new(hit.offset[1], hit.offset[2], hit.offset[3]),
+		hit = hit,
 		expires = os.clock() + duration,
 		padding = padding or 0,
-		color = mine and COLORS.mine or nil,
+		color = mine and HitboxView.colors.mine or nil
 	})
-	if not trove:Get("step") then
-		trove:Set("step", RunService.Heartbeat:Connect(step))
-	end
 	step()
+end
+
+function HitboxView.setTransparency(value)
+	HitboxView.transparency = value
+	for _, entry in active do
+		if entry.box then
+			entry.box.Transparency = value
+		end
+	end
 end
 
 function HitboxView.clear()
 	for i = #active, 1, -1 do
-		release(table.remove(active, i))
+		dropBox(table.remove(active, i))
 	end
+
 	trove:Clean()
 	if folder then
 		folder:Destroy()
 		folder = nil
 	end
+
 	table.clear(pool)
 end
 
@@ -4463,6 +4697,24 @@ function Reactions.hitNear(r, t)
 	return best
 end
 
+function Reactions.hitCFrame(root, hit)
+	local o = hit.offset
+
+	return root.CFrame * CFrame.new(o[1], o[2], o[3])
+end
+
+function Reactions.inside(cf, hit, position, padding)
+	local p = cf:PointToObjectSpace(position)
+	local sz = hit.size
+	if hit.shape == "Ball" then
+		return p.Magnitude <= sz[1] / 2 + padding
+	end
+
+	return math.abs(p.X) <= sz[1] / 2 + padding
+		and math.abs(p.Y) <= sz[2] / 2 + padding + 2
+		and math.abs(p.Z) <= sz[3] / 2 + padding
+end
+
 function Reactions.reach(r, padding)
 	local reach = 0
 	for _, h in ipairs(r and r.hits or {}) do
@@ -4539,6 +4791,7 @@ local Reactions = require("Features/AutoReact/Reactions")
 local Engine = require("Features/AutoReact/Engine")
 local Hitboxes = require("Features/AutoReact/Hitboxes")
 local HitboxView = require("Features/AutoReact/HitboxView")
+local GameMoves = require("Features/AutoReact/GameMoves")
 local CombatEvents = require("Features/AutoReact/CombatEvents")
 local Clipboard = require("Util/Clipboard")
 
@@ -4582,6 +4835,15 @@ function AutoReact.build(Tab, ctx)
 		Default = settings.useLearned,
 		Callback = function(value)
 			settings.useLearned = value
+		end,
+	})
+
+	Main:AddToggle({
+		Text = "Use game move data",
+		Flag = "ReactGameMoves",
+		Default = settings.useGameMoves,
+		Callback = function(value)
+			settings.useGameMoves = value
 		end,
 	})
 
@@ -4686,6 +4948,7 @@ function AutoReact.build(Tab, ctx)
 	local Boxes = Tab:AddGroupbox({ Name = "Hitboxes", Side = "Left" })
 
 	local hitboxInfo = Boxes:AddLabel({ Text = "0 moves with a hitbox" })
+	local gameInfo = Boxes:AddLabel({ Text = "Game moves: loading" })
 	local hookMode = "Auto"
 
 	Boxes:AddToggle({
@@ -4694,18 +4957,6 @@ function AutoReact.build(Tab, ctx)
 		Default = settings.useHitboxes,
 		Callback = function(value)
 			settings.useHitboxes = value
-		end,
-	})
-
-	Boxes:AddToggle({
-		Text = "Show hitboxes",
-		Flag = "ReactShowHitboxes",
-		Default = false,
-		Callback = function(value)
-			HitboxView.enabled = value
-			if not value then
-				HitboxView.clear()
-			end
 		end,
 	})
 
@@ -4719,6 +4970,19 @@ function AutoReact.build(Tab, ctx)
 		Step = 0.1,
 		Callback = function(value)
 			settings.hitboxPadding = value
+		end,
+	})
+
+	Boxes:AddSlider({
+		Text = "Game hitbox forward",
+		Flag = "ReactGameForward",
+		Suffix = "%",
+		Default = math.floor(GameMoves.forward * 100 + 0.5),
+		Min = 0,
+		Max = 100,
+		Step = 5,
+		Callback = function(value)
+			GameMoves.setForward(value / 100)
 		end,
 	})
 
@@ -4745,6 +5009,64 @@ function AutoReact.build(Tab, ctx)
 				Hitboxes.uninstall()
 				Hitboxes.install(hookMode)
 			end
+		end,
+	})
+
+	local View = Tab:AddGroupbox({ Name = "Hitbox view", Side = "Right" })
+
+	View:AddToggle({
+		Text = "Show hitboxes",
+		Flag = "ReactShowHitboxes",
+		Default = false,
+		Callback = function(value)
+			HitboxView.enabled = value
+			if not value then
+				HitboxView.clear()
+			end
+		end,
+	})
+
+	View:AddSlider({
+		Text = "Draw range",
+		Flag = "ReactViewRange",
+		Suffix = " studs",
+		Default = HitboxView.range,
+		Min = 25,
+		Max = 500,
+		Step = 5,
+		Callback = function(value)
+			HitboxView.range = value
+		end,
+	})
+
+	View:AddSlider({
+		Text = "Transparency",
+		Flag = "ReactViewTransparency",
+		Suffix = "%",
+		Default = math.floor(HitboxView.transparency * 100 + 0.5),
+		Min = 0,
+		Max = 90,
+		Step = 5,
+		Callback = function(value)
+			HitboxView.setTransparency(value / 100)
+		end,
+	})
+
+	View:AddColorPicker({
+		Text = "In range color",
+		Flag = "ReactViewInside",
+		Default = HitboxView.colors.inside,
+		Callback = function(color)
+			HitboxView.colors.inside = color
+		end,
+	})
+
+	View:AddColorPicker({
+		Text = "Out of range color",
+		Flag = "ReactViewOutside",
+		Default = HitboxView.colors.outside,
+		Callback = function(color)
+			HitboxView.colors.outside = color
 		end,
 	})
 
@@ -5067,6 +5389,12 @@ function AutoReact.build(Tab, ctx)
 
 	Engine.start(trove)
 	CombatEvents.start(trove)
+
+	if GameMoves.count > 0 then
+		gameInfo:Set(string.format("Game moves: %d (%d anims)", GameMoves.count, GameMoves.animations))
+	else
+		gameInfo:Set("Game moves: none in this game")
+	end
 
 	local ids = {}
 	for id in pairs(Reactions.data) do

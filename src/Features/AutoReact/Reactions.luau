@@ -343,6 +343,24 @@ function Reactions.hitNear(r, t)
 	return best
 end
 
+function Reactions.hitCFrame(root, hit)
+	local o = hit.offset
+
+	return root.CFrame * CFrame.new(o[1], o[2], o[3])
+end
+
+function Reactions.inside(cf, hit, position, padding)
+	local p = cf:PointToObjectSpace(position)
+	local sz = hit.size
+	if hit.shape == "Ball" then
+		return p.Magnitude <= sz[1] / 2 + padding
+	end
+
+	return math.abs(p.X) <= sz[1] / 2 + padding
+		and math.abs(p.Y) <= sz[2] / 2 + padding + 2
+		and math.abs(p.Z) <= sz[3] / 2 + padding
+end
+
 function Reactions.reach(r, padding)
 	local reach = 0
 	for _, h in ipairs(r and r.hits or {}) do

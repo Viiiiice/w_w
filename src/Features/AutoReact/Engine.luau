@@ -5,6 +5,7 @@ local Tracker = require("Features/AnimationLogger/Tracker")
 local Reactions = require("Features/AutoReact/Reactions")
 local Hitboxes = require("Features/AutoReact/Hitboxes")
 local HitboxView = require("Features/AutoReact/HitboxView")
+local GameMoves = require("Features/AutoReact/GameMoves")
 
 local Players = Services.Players
 local RunService = Services.RunService
@@ -17,6 +18,7 @@ local Engine = {
 		enabled = false,
 		learn = false,
 		useLearned = true,
+		useGameMoves = true,
 		learnAction = "Parry",
 		range = Config.AutoReact.Range,
 		lead = Config.AutoReact.Lead,
@@ -168,11 +170,8 @@ local function insideHitbox(model, hit)
 	if not mine or not theirs then
 		return false
 	end
-	local o, sz = hit.offset, hit.size
-	local center = theirs.CFrame * CFrame.new(o[1], o[2], o[3])
-	local p = center:PointToObjectSpace(mine.Position)
-	local pad = Engine.settings.hitboxPadding
-	return math.abs(p.X) <= sz[1] / 2 + pad and math.abs(p.Y) <= sz[2] / 2 + pad + 2 and math.abs(p.Z) <= sz[3] / 2 + pad
+
+	return Reactions.inside(Reactions.hitCFrame(theirs, hit), hit, mine.Position, Engine.settings.hitboxPadding)
 end
 
 local HIT_BEFORE = 0.35
@@ -238,14 +237,19 @@ local function advance(w, now)
 	end
 
 	local track = w.track
+	local playing = track.IsPlaying
+	if not playing and s.cancelOnFeint and now - w.start > 0.05 then
+		return true
+	end
+
 	local position
-	if track.IsPlaying then
+	if w.elapsed then
+		position = w.elapsed + now - w.start
+	elseif playing then
 		position = track.TimePosition
 		w.speed = trackSpeed(track)
 		w.position, w.at = position, now
 		w.deadline = math.max(w.deadline, now + (w.markers[#w.markers].t - position) / w.speed + 1)
-	elseif s.cancelOnFeint and now - w.start > 0.05 then
-		return true
 	else
 		position = w.position + (now - w.at) * w.speed
 	end
@@ -274,15 +278,16 @@ local function step()
 	end
 end
 
-local function watch(model, track, r)
+local function watch(model, track, r, elapsed)
 	local markers = table.clone(r.markers)
-	local speed = trackSpeed(track)
+	local speed = elapsed and 1 or trackSpeed(track)
 	local now = os.clock()
 	local w = {
 		model = model,
 		track = track,
 		reaction = r,
 		markers = markers,
+		elapsed = elapsed,
 		next = 1,
 		start = now,
 		at = now,
@@ -311,7 +316,16 @@ local function prune(now)
 	end
 end
 
-local function onPlayed(trove, model, track, rawId)
+function Engine.reactionFor(id)
+	local r = Reactions.get(id)
+	if (not r or #r.markers == 0) and Engine.settings.useGameMoves then
+		return GameMoves.reaction(id) or r
+	end
+
+	return r
+end
+
+local function onPlayed(model, track, rawId)
 	if model == LocalPlayer.Character then
 		return
 	end
@@ -320,15 +334,22 @@ local function onPlayed(trove, model, track, rawId)
 		return
 	end
 	local id = Reactions.cleanId(rawId)
-	local known = id and Reactions.get(id)
-	local reach = s.useHitboxes and Reactions.reach(known, s.hitboxPadding) or 0
-	if distanceTo(model) > math.max(s.range, reach) then
-		return
-	end
-
 	if not id or Reactions.isIgnored(id) then
 		return
 	end
+
+	local r = Engine.reactionFor(id)
+	local elapsed = r and r.realTime and track.TimePosition / trackSpeed(track) or nil
+	local distance = distanceTo(model)
+	if HitboxView.enabled and r and r.hits and distance <= HitboxView.range then
+		HitboxView.follow(model, track, r, s.hitboxPadding, elapsed)
+	end
+
+	local reach = s.useHitboxes and Reactions.reach(r, s.hitboxPadding) or 0
+	if distance > math.max(s.range, reach) then
+		return
+	end
+
 	local now = os.clock()
 	if wasHit(model, now) then
 		return
@@ -337,21 +358,6 @@ local function onPlayed(trove, model, track, rawId)
 	if s.learn and not track.Looped then
 		prune(os.clock())
 		table.insert(pending, { id = id, model = model, track = track, start = os.clock() })
-	end
-
-	local r = Reactions.get(id)
-	if HitboxView.enabled and r and r.hits then
-		local viewSpeed = trackSpeed(track)
-		for _, h in ipairs(r.hits) do
-			local thread
-			thread = task.delay(math.max(0, h.t / viewSpeed - 0.12), function()
-				trove:Remove(thread, true)
-				if track.IsPlaying then
-					HitboxView.show(model, h, 0.3, s.hitboxPadding)
-				end
-			end)
-			trove:Add(thread)
-		end
 	end
 
 	if not s.enabled then
@@ -364,7 +370,7 @@ local function onPlayed(trove, model, track, rawId)
 		return
 	end
 
-	watch(model, track, r)
+	watch(model, track, r, elapsed)
 end
 
 local function onDamaged()
@@ -426,6 +432,7 @@ end
 
 function Engine.start(trove)
 	Reactions.load()
+	GameMoves.load()
 
 	Hitboxes.start(trove)
 	trove:Connect(Hitboxes.Recorded, function(id, t, size, offset)
@@ -439,11 +446,8 @@ function Engine.start(trove)
 		end
 	end)
 
-	local threads = trove:Extend()
 	watchTrove = trove:Extend()
-	trove:Connect(Tracker.Played, function(model, track, rawId)
-		onPlayed(threads, model, track, rawId)
-	end)
+	trove:Connect(Tracker.Played, onPlayed)
 
 	local charTrove = trove:Extend()
 	trove:Connect(LocalPlayer.CharacterAdded, function(character)

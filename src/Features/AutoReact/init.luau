@@ -7,6 +7,7 @@ local Reactions = require("Features/AutoReact/Reactions")
 local Engine = require("Features/AutoReact/Engine")
 local Hitboxes = require("Features/AutoReact/Hitboxes")
 local HitboxView = require("Features/AutoReact/HitboxView")
+local GameMoves = require("Features/AutoReact/GameMoves")
 local CombatEvents = require("Features/AutoReact/CombatEvents")
 local Clipboard = require("Util/Clipboard")
 
@@ -50,6 +51,15 @@ function AutoReact.build(Tab, ctx)
 		Default = settings.useLearned,
 		Callback = function(value)
 			settings.useLearned = value
+		end,
+	})
+
+	Main:AddToggle({
+		Text = "Use game move data",
+		Flag = "ReactGameMoves",
+		Default = settings.useGameMoves,
+		Callback = function(value)
+			settings.useGameMoves = value
 		end,
 	})
 
@@ -154,6 +164,7 @@ function AutoReact.build(Tab, ctx)
 	local Boxes = Tab:AddGroupbox({ Name = "Hitboxes", Side = "Left" })
 
 	local hitboxInfo = Boxes:AddLabel({ Text = "0 moves with a hitbox" })
+	local gameInfo = Boxes:AddLabel({ Text = "Game moves: loading" })
 	local hookMode = "Auto"
 
 	Boxes:AddToggle({
@@ -162,18 +173,6 @@ function AutoReact.build(Tab, ctx)
 		Default = settings.useHitboxes,
 		Callback = function(value)
 			settings.useHitboxes = value
-		end,
-	})
-
-	Boxes:AddToggle({
-		Text = "Show hitboxes",
-		Flag = "ReactShowHitboxes",
-		Default = false,
-		Callback = function(value)
-			HitboxView.enabled = value
-			if not value then
-				HitboxView.clear()
-			end
 		end,
 	})
 
@@ -187,6 +186,19 @@ function AutoReact.build(Tab, ctx)
 		Step = 0.1,
 		Callback = function(value)
 			settings.hitboxPadding = value
+		end,
+	})
+
+	Boxes:AddSlider({
+		Text = "Game hitbox forward",
+		Flag = "ReactGameForward",
+		Suffix = "%",
+		Default = math.floor(GameMoves.forward * 100 + 0.5),
+		Min = 0,
+		Max = 100,
+		Step = 5,
+		Callback = function(value)
+			GameMoves.setForward(value / 100)
 		end,
 	})
 
@@ -213,6 +225,64 @@ function AutoReact.build(Tab, ctx)
 				Hitboxes.uninstall()
 				Hitboxes.install(hookMode)
 			end
+		end,
+	})
+
+	local View = Tab:AddGroupbox({ Name = "Hitbox view", Side = "Right" })
+
+	View:AddToggle({
+		Text = "Show hitboxes",
+		Flag = "ReactShowHitboxes",
+		Default = false,
+		Callback = function(value)
+			HitboxView.enabled = value
+			if not value then
+				HitboxView.clear()
+			end
+		end,
+	})
+
+	View:AddSlider({
+		Text = "Draw range",
+		Flag = "ReactViewRange",
+		Suffix = " studs",
+		Default = HitboxView.range,
+		Min = 25,
+		Max = 500,
+		Step = 5,
+		Callback = function(value)
+			HitboxView.range = value
+		end,
+	})
+
+	View:AddSlider({
+		Text = "Transparency",
+		Flag = "ReactViewTransparency",
+		Suffix = "%",
+		Default = math.floor(HitboxView.transparency * 100 + 0.5),
+		Min = 0,
+		Max = 90,
+		Step = 5,
+		Callback = function(value)
+			HitboxView.setTransparency(value / 100)
+		end,
+	})
+
+	View:AddColorPicker({
+		Text = "In range color",
+		Flag = "ReactViewInside",
+		Default = HitboxView.colors.inside,
+		Callback = function(color)
+			HitboxView.colors.inside = color
+		end,
+	})
+
+	View:AddColorPicker({
+		Text = "Out of range color",
+		Flag = "ReactViewOutside",
+		Default = HitboxView.colors.outside,
+		Callback = function(color)
+			HitboxView.colors.outside = color
 		end,
 	})
 
@@ -535,6 +605,12 @@ function AutoReact.build(Tab, ctx)
 
 	Engine.start(trove)
 	CombatEvents.start(trove)
+
+	if GameMoves.count > 0 then
+		gameInfo:Set(string.format("Game moves: %d (%d anims)", GameMoves.count, GameMoves.animations))
+	else
+		gameInfo:Set("Game moves: none in this game")
+	end
 
 	local ids = {}
 	for id in pairs(Reactions.data) do

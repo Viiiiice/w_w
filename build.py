@@ -23,10 +23,10 @@ ENTRY = "init"
 EXTENSIONS = (".lua", ".luau")
 
 HEADER = """-- w_w v2, bundled by build.py. Edit src/ instead.
-local __modules, __cache = {}, {}
+local __load, __modules, __cache = require, {}, {}
 local function require(name)
 \tif typeof(name) ~= "string" then
-\t\terror("require expects a module path", 2)
+\t\treturn __load(name)
 \tend
 \tlocal cached = __cache[name]
 \tif cached ~= nil then
@@ -48,7 +48,7 @@ end
 DEV_HEADER = """local __load, __cache = require, {}
 local function require(name)
 \tif typeof(name) ~= "string" then
-\t\terror("require expects a module path", 2)
+\t\treturn __load(name)
 \tend
 \tlocal cached = __cache[name]
 \tif cached ~= nil then
