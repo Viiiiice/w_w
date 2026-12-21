@@ -161,6 +161,22 @@ function Logger.get(id)
 	return Logger.entries[id]
 end
 
+function Logger.applyNames(lookup)
+	local renamed = 0
+	for id, entry in pairs(Logger.entries) do
+		local name = GENERIC_NAMES[entry.name] and lookup(id)
+		if name then
+			entry.name = name
+			renamed += 1
+		end
+	end
+	if renamed > 0 then
+		Logger.save()
+		Logger.Loaded:Fire(renamed)
+	end
+	return renamed
+end
+
 function Logger.list(filter)
 	filter = filter or {}
 	local text = filter.text or ""

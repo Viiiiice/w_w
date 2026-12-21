@@ -3,6 +3,7 @@ local Config = require("Config")
 local Trove = require("Packages/Trove")
 local Signal = require("Packages/Signal")
 local Logger = require("Features/AnimationLogger/Logger")
+local Names = require("Features/AnimationLogger/Names")
 
 local Players = Services.Players
 local LocalPlayer = Players.LocalPlayer
@@ -10,7 +11,10 @@ local LocalPlayer = Players.LocalPlayer
 local Tracker = {
 	Played = Signal.new(),
 	damagedAt = {},
+	skipLooped = Config.AnimationLogger.SkipLooped ~= false,
 }
+
+local GENERIC_NAMES = { [""] = true, Animation = true, AnimationTrack = true }
 
 local characters = {}
 local folderTrove
@@ -21,10 +25,13 @@ local function ownerOf(model)
 	return player and player.Name or model.Name
 end
 
-local function nameOf(track)
+local function nameOf(track, anim)
 	local name = track.Name
-	if (name == "" or name == "Animation") and track.Animation then
-		name = track.Animation.Name
+	if GENERIC_NAMES[name] then
+		name = anim.Name
+	end
+	if GENERIC_NAMES[name] then
+		name = Names.get(anim.AnimationId:match("%d+")) or name
 	end
 
 	return name
@@ -32,10 +39,12 @@ end
 
 local function onTrack(model, track)
 	local anim = track.Animation
-	if anim then
-		Logger.log(anim.AnimationId, nameOf(track), ownerOf(model))
-		Tracker.Played:Fire(model, track, anim.AnimationId)
+	if not anim or (Tracker.skipLooped and track.Looped) then
+		return
 	end
+
+	Logger.log(anim.AnimationId, nameOf(track, anim), ownerOf(model))
+	Tracker.Played:Fire(model, track, anim.AnimationId)
 end
 
 local function hookAnimator(model, charTrove, animators, animator)
@@ -106,6 +115,8 @@ local function hookCharacter(model)
 	local function check(inst)
 		if inst:IsA("Animator") then
 			hookAnimator(model, charTrove, animators, inst)
+		elseif inst:IsA("Animation") then
+			Names.add(inst)
 		elseif inst:IsA("Humanoid") and inst.Parent == model then
 			hookHumanoid(model, charTrove, inst)
 		end
@@ -188,6 +199,11 @@ function Tracker.folder()
 end
 
 function Tracker.start(trove)
+	trove:Connect(Names.Updated, function()
+		Logger.applyNames(Names.get)
+	end)
+	Names.start(trove)
+
 	local function update()
 		local folder = findFolder()
 		if folder then

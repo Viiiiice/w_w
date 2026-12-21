@@ -33,6 +33,7 @@ return {
 	AnimationLogger = {
 		SaveFolder = "w_w/animations",
 		ScanFolder = "Auto",
+		SkipLooped = true,
 		MaxDropdownItems = 60,
 		RefreshInterval = 0.5,
 	},
@@ -281,6 +282,22 @@ function Logger.get(id)
 	return Logger.entries[id]
 end
 
+function Logger.applyNames(lookup)
+	local renamed = 0
+	for id, entry in pairs(Logger.entries) do
+		local name = GENERIC_NAMES[entry.name] and lookup(id)
+		if name then
+			entry.name = name
+			renamed += 1
+		end
+	end
+	if renamed > 0 then
+		Logger.save()
+		Logger.Loaded:Fire(renamed)
+	end
+	return renamed
+end
+
 function Logger.list(filter)
 	filter = filter or {}
 	local text = filter.text or ""
@@ -315,6 +332,121 @@ function Logger.clear()
 end
 
 return Logger
+end
+
+__modules["Features/AnimationLogger/Names"] = function()
+local Services = require("Util/Services")
+local Signal = require("Packages/Signal")
+
+local ReplicatedStorage = Services.ReplicatedStorage
+
+local Names = {
+	map = {},
+	ready = false,
+	Updated = Signal.new(),
+}
+
+local shorts = {}
+
+local GENERIC = {
+	[""] = true,
+	Animation = true,
+	Animations = true,
+	Anims = true,
+	Assets = true,
+	AnimationRequests = true,
+	ReplicatedStorage = true,
+}
+
+local function idOf(value)
+	if type(value) ~= "string" then
+		return nil
+	end
+
+	return value:match("rbxassetid://(%d+)") or value:match("[?&]id=(%d+)") or value:match("^(%d%d%d%d%d+)$")
+end
+
+local function folderName(inst)
+	local parent = inst.Parent
+	if
+		not parent
+		or parent.Parent == game
+		or GENERIC[parent.Name]
+		or parent:IsA("Humanoid")
+		or parent:IsA("AnimationController")
+	then
+		return nil
+	end
+
+	return parent.Name
+end
+
+local function put(id, full, short)
+	if not id then
+		return false
+	end
+
+	local old = Names.map[id]
+	if not old then
+		Names.map[id] = full
+		shorts[id] = short
+
+		return true
+	end
+
+	if old ~= full and old ~= short and shorts[id] == short then
+		Names.map[id] = short
+
+		return true
+	end
+
+	return false
+end
+
+function Names.add(inst)
+	local folder = folderName(inst)
+	local short = not GENERIC[inst.Name] and inst.Name or folder
+	if not short then
+		return false
+	end
+
+	local full = folder and short ~= folder and (folder .. " / " .. short) or short
+	local added = put(idOf(inst.AnimationId), full, short)
+	for _, value in inst:GetAttributes() do
+		added = put(idOf(value), full, short) or added
+	end
+
+	return added
+end
+
+function Names.get(id)
+	return Names.map[id]
+end
+
+function Names.start(trove)
+	trove:Connect(ReplicatedStorage.DescendantAdded, function(inst)
+		if inst:IsA("Animation") and Names.add(inst) and Names.ready then
+			Names.Updated:Fire()
+		end
+	end)
+
+	trove:Spawn(function()
+		for i, inst in ipairs(ReplicatedStorage:GetDescendants()) do
+			if inst:IsA("Animation") then
+				Names.add(inst)
+			end
+
+			if i % 4000 == 0 then
+				task.wait()
+			end
+		end
+
+		Names.ready = true
+		Names.Updated:Fire()
+	end)
+end
+
+return Names
 end
 
 __modules["Features/AnimationLogger/Preview"] = function()
@@ -2300,6 +2432,7 @@ end
 
 __modules["Features/AnimationLogger/Scanner"] = function()
 local Logger = require("Features/AnimationLogger/Logger")
+local Names = require("Features/AnimationLogger/Names")
 
 local Scanner = {}
 
@@ -2313,7 +2446,9 @@ function Scanner.scan()
 		end
 		seen[inst] = true
 		local where = inst.Parent and inst.Parent.Name or "nil"
-		local _, isNew = Logger.log(inst.AnimationId, inst.Name, "scan:" .. where)
+		Names.add(inst)
+		local name = Names.get(tostring(inst.AnimationId):match("%d+")) or inst.Name
+		local _, isNew = Logger.log(inst.AnimationId, name, "scan:" .. where)
 		if isNew then
 			found += 1
 		end
@@ -2349,6 +2484,7 @@ local Config = require("Config")
 local Trove = require("Packages/Trove")
 local Signal = require("Packages/Signal")
 local Logger = require("Features/AnimationLogger/Logger")
+local Names = require("Features/AnimationLogger/Names")
 
 local Players = Services.Players
 local LocalPlayer = Players.LocalPlayer
@@ -2356,7 +2492,10 @@ local LocalPlayer = Players.LocalPlayer
 local Tracker = {
 	Played = Signal.new(),
 	damagedAt = {},
+	skipLooped = Config.AnimationLogger.SkipLooped ~= false,
 }
+
+local GENERIC_NAMES = { [""] = true, Animation = true, AnimationTrack = true }
 
 local characters = {}
 local folderTrove
@@ -2367,10 +2506,13 @@ local function ownerOf(model)
 	return player and player.Name or model.Name
 end
 
-local function nameOf(track)
+local function nameOf(track, anim)
 	local name = track.Name
-	if (name == "" or name == "Animation") and track.Animation then
-		name = track.Animation.Name
+	if GENERIC_NAMES[name] then
+		name = anim.Name
+	end
+	if GENERIC_NAMES[name] then
+		name = Names.get(anim.AnimationId:match("%d+")) or name
 	end
 
 	return name
@@ -2378,10 +2520,12 @@ end
 
 local function onTrack(model, track)
 	local anim = track.Animation
-	if anim then
-		Logger.log(anim.AnimationId, nameOf(track), ownerOf(model))
-		Tracker.Played:Fire(model, track, anim.AnimationId)
+	if not anim or (Tracker.skipLooped and track.Looped) then
+		return
 	end
+
+	Logger.log(anim.AnimationId, nameOf(track, anim), ownerOf(model))
+	Tracker.Played:Fire(model, track, anim.AnimationId)
 end
 
 local function hookAnimator(model, charTrove, animators, animator)
@@ -2452,6 +2596,8 @@ local function hookCharacter(model)
 	local function check(inst)
 		if inst:IsA("Animator") then
 			hookAnimator(model, charTrove, animators, inst)
+		elseif inst:IsA("Animation") then
+			Names.add(inst)
 		elseif inst:IsA("Humanoid") and inst.Parent == model then
 			hookHumanoid(model, charTrove, inst)
 		end
@@ -2534,6 +2680,11 @@ function Tracker.folder()
 end
 
 function Tracker.start(trove)
+	trove:Connect(Names.Updated, function()
+		Logger.applyNames(Names.get)
+	end)
+	Names.start(trove)
+
 	local function update()
 		local folder = findFolder()
 		if folder then
@@ -2653,6 +2804,15 @@ function AnimationLogger.build(Tab, ctx)
 		Callback = function(value)
 			state.onlyMe = value
 			changed()
+		end,
+	})
+
+	Filters:AddToggle({
+		Text = "Skip looped animations",
+		Flag = "SkipLooped",
+		Default = Tracker.skipLooped,
+		Callback = function(value)
+			Tracker.skipLooped = value
 		end,
 	})
 
@@ -3205,6 +3365,7 @@ local Hitboxes = require("Features/AutoReact/Hitboxes")
 local HitboxView = require("Features/AutoReact/HitboxView")
 
 local Players = Services.Players
+local RunService = Services.RunService
 local Stats = Services.Stats
 local VirtualInputManager = Services.VirtualInputManager
 local LocalPlayer = Players.LocalPlayer
@@ -3256,6 +3417,8 @@ local VK = {
 
 local smoothedPing = nil
 local pending = {}
+local watching = {}
+local watchTrove
 local lastFire = {}
 
 local function keyCode(name)
@@ -3408,6 +3571,95 @@ local function trackSpeed(track)
 	return (ok and speed and speed > 0.01) and speed or 1
 end
 
+local function fire(w, marker)
+	local s = Engine.settings
+	if wasHit(w.model, w.start) then
+		return
+	end
+
+	local hit = s.useHitboxes and Reactions.hitNear(w.reaction, marker.t)
+	if hit then
+		if not insideHitbox(w.model, hit) then
+			return
+		end
+	elseif distanceTo(w.model) > s.range then
+		return
+	end
+
+	Engine.send(marker.action)
+end
+
+local function advance(w, now)
+	local s = Engine.settings
+	if not s.enabled or not w.model.Parent or now > w.deadline or now - w.start > 15 then
+		return true
+	end
+
+	local track = w.track
+	local position
+	if track.IsPlaying then
+		position = track.TimePosition
+		w.speed = trackSpeed(track)
+		w.position, w.at = position, now
+		w.deadline = math.max(w.deadline, now + (w.markers[#w.markers].t - position) / w.speed + 1)
+	elseif s.cancelOnFeint and now - w.start > 0.05 then
+		return true
+	else
+		position = w.position + (now - w.at) * w.speed
+	end
+
+	local lead = w.early * w.speed
+	local marker = w.markers[w.next]
+	while marker and position >= marker.t - lead do
+		fire(w, marker)
+		w.next += 1
+		marker = w.markers[w.next]
+	end
+
+	return marker == nil
+end
+
+local function step()
+	local now = os.clock()
+	for i = #watching, 1, -1 do
+		if advance(watching[i], now) then
+			table.remove(watching, i)
+		end
+	end
+
+	if #watching == 0 then
+		watchTrove:Set("step", nil)
+	end
+end
+
+local function watch(model, track, r)
+	local markers = table.clone(r.markers)
+	local speed = trackSpeed(track)
+	local now = os.clock()
+	local w = {
+		model = model,
+		track = track,
+		reaction = r,
+		markers = markers,
+		next = 1,
+		start = now,
+		at = now,
+		speed = speed,
+		position = track.TimePosition,
+		early = Engine.settings.lead + Engine.pingOffset(),
+		deadline = now + markers[#markers].t / speed + 2,
+	}
+
+	if advance(w, now) then
+		return
+	end
+
+	table.insert(watching, w)
+	if not watchTrove:Get("step") then
+		watchTrove:Set("step", RunService.Heartbeat:Connect(step))
+	end
+end
+
 local function prune(now)
 	for i = #pending, 1, -1 do
 		local p = pending[i]
@@ -3470,32 +3722,7 @@ local function onPlayed(trove, model, track, rawId)
 		return
 	end
 
-	local speed = trackSpeed(track)
-	local early = s.lead + Engine.pingOffset()
-	for _, marker in ipairs(r.markers) do
-		local wait = math.max(0, marker.t / speed - early)
-		local action = marker.action
-		local thread
-		thread = task.delay(wait, function()
-			trove:Remove(thread, true)
-			if not Engine.settings.enabled or wasHit(model, now) then
-				return
-			end
-			if Engine.settings.cancelOnFeint and not track.IsPlaying and wait > 0.05 then
-				return
-			end
-			local hit = Engine.settings.useHitboxes and Reactions.hitNear(r, marker.t)
-			if hit then
-				if not insideHitbox(model, hit) then
-					return
-				end
-			elseif distanceTo(model) > Engine.settings.range then
-				return
-			end
-			Engine.send(action)
-		end)
-		trove:Add(thread)
-	end
+	watch(model, track, r)
 end
 
 local function onDamaged()
@@ -3571,6 +3798,7 @@ function Engine.start(trove)
 	end)
 
 	local threads = trove:Extend()
+	watchTrove = trove:Extend()
 	trove:Connect(Tracker.Played, function(model, track, rawId)
 		onPlayed(threads, model, track, rawId)
 	end)
@@ -3596,6 +3824,7 @@ function Engine.start(trove)
 		running = false
 		HitboxView.clear()
 		table.clear(pending)
+		table.clear(watching)
 	end)
 end
 

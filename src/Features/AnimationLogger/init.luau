@@ -78,6 +78,15 @@ function AnimationLogger.build(Tab, ctx)
 	})
 
 	Filters:AddToggle({
+		Text = "Skip looped animations",
+		Flag = "SkipLooped",
+		Default = Tracker.skipLooped,
+		Callback = function(value)
+			Tracker.skipLooped = value
+		end,
+	})
+
+	Filters:AddToggle({
 		Text = "Pause logging",
 		Flag = "Paused",
 		Default = false,

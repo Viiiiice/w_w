@@ -7,6 +7,7 @@ local Hitboxes = require("Features/AutoReact/Hitboxes")
 local HitboxView = require("Features/AutoReact/HitboxView")
 
 local Players = Services.Players
+local RunService = Services.RunService
 local Stats = Services.Stats
 local VirtualInputManager = Services.VirtualInputManager
 local LocalPlayer = Players.LocalPlayer
@@ -58,6 +59,8 @@ local VK = {
 
 local smoothedPing = nil
 local pending = {}
+local watching = {}
+local watchTrove
 local lastFire = {}
 
 local function keyCode(name)
@@ -210,6 +213,95 @@ local function trackSpeed(track)
 	return (ok and speed and speed > 0.01) and speed or 1
 end
 
+local function fire(w, marker)
+	local s = Engine.settings
+	if wasHit(w.model, w.start) then
+		return
+	end
+
+	local hit = s.useHitboxes and Reactions.hitNear(w.reaction, marker.t)
+	if hit then
+		if not insideHitbox(w.model, hit) then
+			return
+		end
+	elseif distanceTo(w.model) > s.range then
+		return
+	end
+
+	Engine.send(marker.action)
+end
+
+local function advance(w, now)
+	local s = Engine.settings
+	if not s.enabled or not w.model.Parent or now > w.deadline or now - w.start > 15 then
+		return true
+	end
+
+	local track = w.track
+	local position
+	if track.IsPlaying then
+		position = track.TimePosition
+		w.speed = trackSpeed(track)
+		w.position, w.at = position, now
+		w.deadline = math.max(w.deadline, now + (w.markers[#w.markers].t - position) / w.speed + 1)
+	elseif s.cancelOnFeint and now - w.start > 0.05 then
+		return true
+	else
+		position = w.position + (now - w.at) * w.speed
+	end
+
+	local lead = w.early * w.speed
+	local marker = w.markers[w.next]
+	while marker and position >= marker.t - lead do
+		fire(w, marker)
+		w.next += 1
+		marker = w.markers[w.next]
+	end
+
+	return marker == nil
+end
+
+local function step()
+	local now = os.clock()
+	for i = #watching, 1, -1 do
+		if advance(watching[i], now) then
+			table.remove(watching, i)
+		end
+	end
+
+	if #watching == 0 then
+		watchTrove:Set("step", nil)
+	end
+end
+
+local function watch(model, track, r)
+	local markers = table.clone(r.markers)
+	local speed = trackSpeed(track)
+	local now = os.clock()
+	local w = {
+		model = model,
+		track = track,
+		reaction = r,
+		markers = markers,
+		next = 1,
+		start = now,
+		at = now,
+		speed = speed,
+		position = track.TimePosition,
+		early = Engine.settings.lead + Engine.pingOffset(),
+		deadline = now + markers[#markers].t / speed + 2,
+	}
+
+	if advance(w, now) then
+		return
+	end
+
+	table.insert(watching, w)
+	if not watchTrove:Get("step") then
+		watchTrove:Set("step", RunService.Heartbeat:Connect(step))
+	end
+end
+
 local function prune(now)
 	for i = #pending, 1, -1 do
 		local p = pending[i]
@@ -272,32 +364,7 @@ local function onPlayed(trove, model, track, rawId)
 		return
 	end
 
-	local speed = trackSpeed(track)
-	local early = s.lead + Engine.pingOffset()
-	for _, marker in ipairs(r.markers) do
-		local wait = math.max(0, marker.t / speed - early)
-		local action = marker.action
-		local thread
-		thread = task.delay(wait, function()
-			trove:Remove(thread, true)
-			if not Engine.settings.enabled or wasHit(model, now) then
-				return
-			end
-			if Engine.settings.cancelOnFeint and not track.IsPlaying and wait > 0.05 then
-				return
-			end
-			local hit = Engine.settings.useHitboxes and Reactions.hitNear(r, marker.t)
-			if hit then
-				if not insideHitbox(model, hit) then
-					return
-				end
-			elseif distanceTo(model) > Engine.settings.range then
-				return
-			end
-			Engine.send(action)
-		end)
-		trove:Add(thread)
-	end
+	watch(model, track, r)
 end
 
 local function onDamaged()
@@ -373,6 +440,7 @@ function Engine.start(trove)
 	end)
 
 	local threads = trove:Extend()
+	watchTrove = trove:Extend()
 	trove:Connect(Tracker.Played, function(model, track, rawId)
 		onPlayed(threads, model, track, rawId)
 	end)
@@ -398,6 +466,7 @@ function Engine.start(trove)
 		running = false
 		HitboxView.clear()
 		table.clear(pending)
+		table.clear(watching)
 	end)
 end
 

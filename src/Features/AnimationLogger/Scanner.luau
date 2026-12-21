@@ -1,4 +1,5 @@
 local Logger = require("Features/AnimationLogger/Logger")
+local Names = require("Features/AnimationLogger/Names")
 
 local Scanner = {}
 
@@ -12,7 +13,9 @@ function Scanner.scan()
 		end
 		seen[inst] = true
 		local where = inst.Parent and inst.Parent.Name or "nil"
-		local _, isNew = Logger.log(inst.AnimationId, inst.Name, "scan:" .. where)
+		Names.add(inst)
+		local name = Names.get(tostring(inst.AnimationId):match("%d+")) or inst.Name
+		local _, isNew = Logger.log(inst.AnimationId, name, "scan:" .. where)
 		if isNew then
 			found += 1
 		end

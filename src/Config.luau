@@ -10,6 +10,7 @@ return {
 	AnimationLogger = {
 		SaveFolder = "w_w/animations",
 		ScanFolder = "Auto",
+		SkipLooped = true,
 		MaxDropdownItems = 60,
 		RefreshInterval = 0.5,
 	},
