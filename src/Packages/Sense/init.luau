@@ -14,6 +14,7 @@ local UserInputService = game:GetService("UserInputService")
 
 local Signal = require(script.Parent.Signal)
 local Trove = require(script.Parent.Trove)
+local Cursor = require(script.Cursor)
 local Notify = require(script.Notify)
 local Theme = require(script.Theme)
 local Types = require(script.Types)
@@ -57,6 +58,7 @@ local Library = {
 	Unloading = Signal.new(),
 
 	_modal = nil :: TextButton?,
+	_cursor = nil :: ((boolean) -> ())?,
 	_popup = nil :: Popup?,
 	_watermark = nil :: any,
 	_trove = Trove.new(),
@@ -109,6 +111,8 @@ function Library:GetGui(): ScreenGui
 		Visible = false,
 		Parent = gui,
 	})
+
+	self._cursor = Cursor.attach(self, gui)
 
 	self:Connect(UserInputService.InputBegan, function(input: InputObject)
 		if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
@@ -163,6 +167,9 @@ function Library:UpdateModal()
 	end
 	if self._modal then
 		self._modal.Visible = anyVisible
+	end
+	if self._cursor then
+		self._cursor(anyVisible)
 	end
 end
 
@@ -290,6 +297,7 @@ function Library:Unload()
 	self._popup = nil
 	self._watermark = nil
 	self._modal = nil
+	self._cursor = nil
 	self.Overlay = nil
 	self.Binding = false
 
