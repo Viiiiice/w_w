@@ -16,6 +16,7 @@ return {
 
 	Visuals = {
 		Characters = "Workspace.Live",
+		NpcFolder = "w_w/npcs",
 		Range = 500,
 		MaxOutlines = 20,
 	},

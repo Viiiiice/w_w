@@ -2,7 +2,9 @@ local Config = require("Config")
 local Services = require("Util/Services")
 local Path = require("Util/Path")
 local Sense = require("Packages/Sense")
+local Signal = require("Packages/Signal")
 
+local HttpService = Services.HttpService
 local Players = Services.Players
 local RunService = Services.RunService
 local LocalPlayer = Players.LocalPlayer
@@ -50,6 +52,8 @@ local Esp = {
 		fill = 0.8,
 		demonColor = true,
 		tracerFrom = "Bottom",
+		npcFilter = "All",
+		npcPicked = {},
 		players = group(true, Color3.fromRGB(150, 200, 60)),
 		npcs = group(false, Color3.fromRGB(230, 200, 90)),
 		colors = {
@@ -59,7 +63,9 @@ local Esp = {
 		}
 	},
 	entries = entries,
-	count = 0
+	count = 0,
+	npcNames = {},
+	NpcNamesChanged = Signal.new()
 }
 
 local settings = Esp.settings
@@ -68,6 +74,7 @@ local enabledTrove
 local folder
 local pending = {}
 local elapsed = 0
+local namesQueued = false
 
 local function create(class, props)
 	local inst = Instance.new(class)
@@ -144,8 +151,103 @@ local function wanted(model)
 	if player then
 		return player ~= LocalPlayer and settings.players.enabled
 	end
+	if not settings.npcs.enabled then
+		return false
+	end
 
-	return settings.npcs.enabled
+	local filter = settings.npcFilter
+	local picked = settings.npcPicked[nameFor(model)] == true
+	if filter == "Only picked" then
+		return picked
+	elseif filter == "Hide picked" then
+		return not picked
+	end
+
+	return true
+end
+
+local function namesPath()
+	local key = game.GameId ~= 0 and game.GameId or game.PlaceId
+
+	return string.format("%s/%d.json", Config.Visuals.NpcFolder, key)
+end
+
+function Esp.npcList()
+	local list = {}
+	for name in Esp.npcNames do
+		table.insert(list, name)
+	end
+	for name in settings.npcPicked do
+		if not Esp.npcNames[name] then
+			table.insert(list, name)
+		end
+	end
+	table.sort(list)
+
+	return list
+end
+
+local function saveNames()
+	if namesQueued or not writefile then
+		return
+	end
+
+	namesQueued = true
+	task.delay(2, function()
+		namesQueued = false
+		local folderPath = Config.Visuals.NpcFolder
+		if makefolder and not (isfolder and isfolder(folderPath)) then
+			pcall(makefolder, Config.RootFolder)
+			pcall(makefolder, folderPath)
+		end
+
+		local list = {}
+		for name in Esp.npcNames do
+			table.insert(list, name)
+		end
+		table.sort(list)
+		local ok, encoded = pcall(HttpService.JSONEncode, HttpService, list)
+		if ok then
+			pcall(writefile, namesPath(), encoded)
+		end
+	end)
+end
+
+local function loadNames()
+	if not (readfile and isfile) then
+		return
+	end
+
+	local ok, data = pcall(function()
+		local file = namesPath()
+
+		return isfile(file) and HttpService:JSONDecode(readfile(file)) or nil
+	end)
+	if not ok or type(data) ~= "table" then
+		return
+	end
+
+	for _, name in ipairs(data) do
+		if type(name) == "string" and name ~= "" then
+			Esp.npcNames[name] = true
+		end
+	end
+	Esp.NpcNamesChanged:Fire()
+end
+
+local function noteNpc(model)
+	if not model:IsA("Model") or playerOf(model) then
+		return
+	end
+
+	local name = model:GetAttribute("NPCName")
+	if type(name) ~= "string" or name == "" or Esp.npcNames[name] then
+		return
+	end
+
+	Esp.npcNames[name] = true
+	Esp.NpcNamesChanged:Fire()
+	saveNames()
 end
 
 local function bar(parent, order, height)
@@ -567,6 +669,18 @@ end
 function Esp.start(parentTrove)
 	trove = parentTrove
 	trove:Add(disable)
+	loadNames()
+
+	local live = charactersFolder()
+	if live then
+		trove:Connect(live.ChildAdded, function(model)
+			task.defer(noteNpc, model)
+		end)
+		for _, model in live:GetChildren() do
+			noteNpc(model)
+		end
+	end
+
 	if settings.enabled then
 		enable()
 	end

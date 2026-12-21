@@ -1,6 +1,7 @@
 local Esp = require("Features/Visuals/Esp")
 local Draw = require("Features/Visuals/Draw")
 local Preview = require("Features/Visuals/Preview")
+local LazyDropdown = require("Util/LazyDropdown")
 
 local Visuals = {
 	Title = "Visuals",
@@ -13,7 +14,7 @@ local function refresh()
 	Preview.update()
 end
 
-local function groupBox(Tab, side, title, prefix, colorFlag, opts)
+local function groupBox(Tab, side, title, prefix, colorFlag, opts, extra)
 	local Box = Tab:AddGroupbox({
 		Name = title,
 		Side = side
@@ -37,6 +38,11 @@ local function groupBox(Tab, side, title, prefix, colorFlag, opts)
 	})
 
 	Box:AddDivider()
+
+	if extra then
+		extra(Box)
+		Box:AddDivider()
+	end
 
 	for _, def in {
 		{ "Names", "Names", "names" },
@@ -266,7 +272,49 @@ function Visuals.build(Tab, ctx)
 	Preview.build(Look, ctx.trove)
 
 	groupBox(Tab, "Left", "Players", "VisualsPlayers", "VisualsPlayerColor", settings.players)
-	groupBox(Tab, "Right", "NPCs", "VisualsNpcs", "VisualsNpcColor", settings.npcs)
+	groupBox(Tab, "Right", "NPCs", "VisualsNpcs", "VisualsNpcColor", settings.npcs, function(Box)
+		local names
+		local queued = false
+
+		local function rebuildSoon()
+			if queued or not names then
+				return
+			end
+
+			queued = true
+			task.defer(function()
+				queued = false
+				names.rebuild()
+			end)
+		end
+
+		Box:AddDropdown({
+			Text = "Which NPCs",
+			Flag = "VisualsNpcFilter",
+			Options = { "All", "Only picked", "Hide picked" },
+			Default = settings.npcFilter,
+			Callback = function(value)
+				settings.npcFilter = value or "All"
+				refresh()
+			end,
+		})
+
+		local picker = Box:AddDropdown({
+			Text = "Picked NPCs",
+			Flag = "VisualsNpcPicked",
+			Options = {},
+			Multi = true,
+			Default = {},
+			Callback = function(value)
+				settings.npcPicked = value or {}
+				rebuildSoon()
+				refresh()
+			end,
+		})
+
+		names = LazyDropdown.wrap(picker, Esp.npcList)
+		ctx.trove:Connect(Esp.NpcNamesChanged, rebuildSoon)
+	end)
 
 	Esp.start(ctx.trove)
 	Draw.start(ctx.trove, ctx.Window)

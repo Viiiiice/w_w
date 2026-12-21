@@ -1,5 +1,13 @@
 return {
 	{
+		Version = "2.2.5",
+		Date = "2026-12-20",
+		Changes = {
+			"ESP: pick which NPCs show (Which NPCs: All, Only picked, Hide picked)",
+			"The NPC list fills with every NPC name you come across and is remembered between sessions"
+		}
+	},
+	{
 		Version = "2.2.4",
 		Date = "2026-12-20",
 		Changes = {
