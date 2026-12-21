@@ -3,6 +3,7 @@ local Trove = require("Packages/Trove")
 local Rig = require("Features/AnimationLogger/Rig")
 local Logger = require("Features/AnimationLogger/Logger")
 local Reactions = require("Features/AutoReact/Reactions")
+local GameMoves = require("Features/AutoReact/GameMoves")
 
 local UserInputService = Services.UserInputService
 local RunService = Services.RunService
@@ -55,6 +56,7 @@ local HIT_FIELDS = {
 }
 local DEFAULT_HIT = { size = { 5, 5, 6 }, offset = { 0, 0, -3.5 } }
 local HIT_COLOR = Color3.fromRGB(255, 60, 60)
+local GAME_HIT_COLOR = Color3.fromRGB(255, 170, 50)
 local BLOCK_CAMERA_ACTION = "w_wPreviewBlockCamera"
 local MENU_WIDTH = 176
 local MENU_ROW = 18
@@ -451,7 +453,12 @@ local function refreshList()
 		r.id = entry.id
 		r.button.LayoutOrder = i
 		r.button.Visible = true
-		local tag = Reactions.has(entry.id) and string.format(' <font color="#%s">●</font>', accent) or ""
+		local tag = ""
+		if Reactions.has(entry.id) then
+			tag = string.format(' <font color="#%s">●</font>', accent)
+		elseif GameMoves.reaction(entry.id) then
+			tag = string.format(' <font color="#%s">●</font>', GAME_HIT_COLOR:ToHex())
+		end
 		r.text.Text = string.format(
 			'%s%s\n<font size="12" color="#%s">%s</font>',
 			escape(entry.name),
@@ -564,7 +571,41 @@ local function currentHits()
 	return state.entry and Reactions.hits(state.entry.id) or {}
 end
 
-local function refreshHitTicks(hits)
+local function gameHits()
+	if not state.entry or #currentHits() > 0 then
+		return nil
+	end
+	local r = GameMoves.reaction(state.entry.id)
+
+	return r and r.hits
+end
+
+local function shownHits()
+	return gameHits() or currentHits()
+end
+
+local function adoptGameHits()
+	local hits = gameHits()
+	if not hits then
+		return false
+	end
+	for _, h in ipairs(hits) do
+		Reactions.addManualHit(state.entry.id, h.t, h.size, h.offset, h.shape)
+	end
+	setStatus("Copied the game hitbox, it's yours to edit now.")
+
+	return true
+end
+
+local function hitSize(h)
+	if h.shape == "Ball" then
+		return string.format("ball %g", h.size[1])
+	end
+
+	return string.format("%gx%gx%g", h.size[1], h.size[2], h.size[3])
+end
+
+local function refreshHitTicks(hits, game)
 	local track = state.track
 	local length = track and track.Length or 0
 	for i, h in ipairs(hits) do
@@ -580,7 +621,7 @@ local function refreshHitTicks(hits)
 		end
 		local selected = state.page == "Hitboxes" and i == state.hitIndex
 		tick.Visible = length > 0
-		tick.BackgroundColor3 = selected and color("FontColor") or HIT_COLOR
+		tick.BackgroundColor3 = selected and color("FontColor") or (game and GAME_HIT_COLOR or HIT_COLOR)
 		tick.Position = UDim2.fromScale(length > 0 and math.clamp(h.t / length, 0, 1) or 0, 1)
 		tick.Size = UDim2.new(0, selected and 4 or 3, 0.5, 0)
 	end
@@ -595,7 +636,8 @@ end
 
 local function refreshHits()
 	state.hitsDirty = false
-	local hits = currentHits()
+	local game = gameHits()
+	local hits = game or currentHits()
 	if state.hitIndex and not hits[state.hitIndex] then
 		state.hitIndex = nil
 	end
@@ -608,14 +650,12 @@ local function refreshHits()
 		r.button.LayoutOrder = i
 		r.button.Visible = true
 		r.text.Text = string.format(
-			'%d. <font color="#%s">%.2fs</font> %gx%gx%g%s',
+			'%d. <font color="#%s">%.2fs</font> %s%s',
 			i,
-			HIT_COLOR:ToHex(),
+			(game and GAME_HIT_COLOR or HIT_COLOR):ToHex(),
 			h.t,
-			h.size[1],
-			h.size[2],
-			h.size[3],
-			h.manual and "" or " rec"
+			hitSize(h),
+			game and " game" or (h.manual and "" or " rec")
 		)
 		setRowSelected(r, i == state.hitIndex)
 	end
@@ -635,13 +675,15 @@ local function refreshHits()
 
 	if not state.entry then
 		ui.hitInfo.Text = "Pick an animation first."
+	elseif game then
+		ui.hitInfo.Text = h and "Game hitbox, editing copies it." or "Game hitbox. Select it to edit."
 	elseif not h then
 		ui.hitInfo.Text = #hits == 0 and "Right-click the timeline to add one." or "Select a hitbox to edit it."
 	else
 		ui.hitInfo.Text = string.format("Hitbox %d at %.2fs.", state.hitIndex, h.t)
 	end
 
-	refreshHitTicks(hits)
+	refreshHitTicks(hits, game ~= nil)
 end
 
 local function pauseAt(t)
@@ -671,7 +713,7 @@ function PreviewWindow.selectMarker(index)
 end
 
 function PreviewWindow.selectHit(index)
-	local h = currentHits()[index]
+	local h = shownHits()[index]
 	if not h then
 		return
 	end
@@ -682,8 +724,27 @@ end
 
 local function editHit(fields)
 	if state.entry and state.hitIndex then
+		adoptGameHits()
 		state.hitIndex = Reactions.updateHit(state.entry.id, state.hitIndex, fields)
 	end
+end
+
+local function deleteHit()
+	if not state.entry or not state.hitIndex then
+		return
+	end
+	if gameHits() then
+		setStatus("Game hitboxes come from the move data, copy one to change it.", true)
+		return
+	end
+	Reactions.removeHit(state.entry.id, state.hitIndex)
+	state.hitIndex = nil
+end
+
+local function addHit(t)
+	local from = shownHits()[state.hitIndex or 0] or DEFAULT_HIT
+	adoptGameHits()
+	state.hitIndex = Reactions.addManualHit(state.entry.id, t, from.size, from.offset, from.shape)
 end
 
 local function editSelected(fields)
@@ -891,8 +952,7 @@ local function openMenu(point, items)
 end
 
 local function addHitAt(t)
-	local from = currentHits()[state.hitIndex or 0] or DEFAULT_HIT
-	state.hitIndex = Reactions.addManualHit(state.entry.id, t, from.size, from.offset)
+	addHit(t)
 	ui.setPage("Hitboxes")
 end
 
@@ -973,13 +1033,23 @@ end
 local function hitMenu(point, index)
 	PreviewWindow.selectHit(index)
 	ui.setPage("Hitboxes")
-	local h = currentHits()[index]
+	local game = gameHits() ~= nil
+	local h = shownHits()[index]
 	local items = {
 		{
-			header = string.format("Hitbox %d at %.2fs  %gx%gx%g", index, h.t, h.size[1], h.size[2], h.size[3]),
-			dot = HIT_COLOR,
+			header = string.format("%s %d at %.2fs  %s", game and "Game hitbox" or "Hitbox", index, h.t, hitSize(h)),
+			dot = game and GAME_HIT_COLOR or HIT_COLOR,
 		},
 	}
+	if game then
+		table.insert(items, {
+			text = "Copy to my hitboxes",
+			dot = HIT_COLOR,
+			run = function()
+				adoptGameHits()
+			end,
+		})
+	end
 	local markers = currentMarkers()
 	if #markers > 0 then
 		table.insert(items, {
@@ -996,22 +1066,30 @@ local function hitMenu(point, index)
 		})
 	end
 	table.insert(items, {
-		text = "Reset size and offset",
+		text = h.shape == "Ball" and "Change to box" or "Change to ball",
 		run = function()
-			editHit({ size = table.clone(DEFAULT_HIT.size), offset = table.clone(DEFAULT_HIT.offset) })
-		end,
-	})
-	table.insert(items, { separator = true })
-	table.insert(items, {
-		text = "Delete hitbox",
-		color = color("RiskColor"),
-		run = function()
-			if state.entry and state.hitIndex then
-				Reactions.removeHit(state.entry.id, state.hitIndex)
-				state.hitIndex = nil
+			if h.shape == "Ball" then
+				editHit({ shape = "Block" })
+			else
+				local d = math.max(h.size[1], h.size[2], h.size[3])
+				editHit({ shape = "Ball", size = { d, d, d } })
 			end
 		end,
 	})
+	if not game then
+		table.insert(items, {
+			text = "Reset size and offset",
+			run = function()
+				editHit({ shape = "Block", size = table.clone(DEFAULT_HIT.size), offset = table.clone(DEFAULT_HIT.offset) })
+			end,
+		})
+		table.insert(items, { separator = true })
+		table.insert(items, {
+			text = "Delete hitbox",
+			color = color("RiskColor"),
+			run = deleteHit,
+		})
+	end
 	openMenu(point, items)
 end
 
@@ -1023,7 +1101,7 @@ local function timelineMenu(point)
 	end
 	local lowerHalf = point.Y > ui.timeline.AbsolutePosition.Y + ui.timeline.AbsoluteSize.Y / 2
 	local markerAt = nearestTick(currentMarkers(), point.X)
-	local hitAt = nearestTick(currentHits(), point.X)
+	local hitAt = nearestTick(shownHits(), point.X)
 	if hitAt and (lowerHalf or not markerAt) then
 		hitMenu(point, hitAt)
 	elseif markerAt then
@@ -1512,14 +1590,13 @@ local function build()
 		end
 	end)
 
-	local addHit = button(hitPage, "Add hitbox here", UDim2.new(1, 0, 0, 20))
-	uiTrove:Connect(addHit.MouseButton1Click, function()
+	local addHere = button(hitPage, "Add hitbox here", UDim2.new(1, 0, 0, 20))
+	uiTrove:Connect(addHere.MouseButton1Click, function()
 		if not state.entry or not state.track then
 			setStatus("Pick an animation first.", true)
 			return
 		end
-		local from = currentHits()[state.hitIndex or 0] or DEFAULT_HIT
-		state.hitIndex = Reactions.addManualHit(state.entry.id, state.track.TimePosition, from.size, from.offset)
+		addHit(state.track.TimePosition)
 	end)
 
 	local hitEdit = row(hitPage, UDim2.fromOffset(0, 25))
@@ -1529,13 +1606,8 @@ local function build()
 			editHit({ t = state.track.TimePosition })
 		end
 	end)
-	local deleteHit = button(hitEdit, "Delete", UDim2.new(0.5, -2, 0, 20))
-	uiTrove:Connect(deleteHit.MouseButton1Click, function()
-		if state.entry and state.hitIndex then
-			Reactions.removeHit(state.entry.id, state.hitIndex)
-			state.hitIndex = nil
-		end
-	end)
+	local deleteButton = button(hitEdit, "Delete", UDim2.new(0.5, -2, 0, 20))
+	uiTrove:Connect(deleteButton.MouseButton1Click, deleteHit)
 
 	local hitTools = row(hitPage, UDim2.fromOffset(0, 50))
 	local snap = button(hitTools, "To marker", UDim2.new(0.5, -2, 0, 20))
@@ -1567,7 +1639,7 @@ local function build()
 		local more = button(fieldRow, "+", UDim2.fromOffset(22, 20))
 		local field = { name = def[1], key = def[2], axis = def[3], value = value }
 		local function nudge(sign)
-			local h = state.hitIndex and currentHits()[state.hitIndex]
+			local h = state.hitIndex and shownHits()[state.hitIndex]
 			if not h then
 				setStatus("Select or add a hitbox first.", true)
 				return
@@ -1581,6 +1653,9 @@ local function build()
 				n = math.clamp(n, -60, 60)
 			end
 			v[field.axis] = n
+			if field.key == "size" and h.shape == "Ball" then
+				v = { n, n, n }
+			end
 			editHit({ [field.key] = v })
 		end
 		uiTrove:Connect(less.MouseButton1Click, function()
@@ -1619,6 +1694,10 @@ local function build()
 			state.markersDirty = true
 			state.hitsDirty = true
 		end
+		state.listDirty = true
+	end)
+	uiTrove:Connect(GameMoves.Changed, function()
+		state.hitsDirty = true
 		state.listDirty = true
 	end)
 
@@ -1680,9 +1759,9 @@ end
 
 local function updateHitboxes(position)
 	ui.boxes = ui.boxes or {}
-	local r = state.entry and Reactions.get(state.entry.id)
 	local root = state.rig and state.rig.PrimaryPart
-	local hits = (root and r and r.hits) or {}
+	local game = gameHits()
+	local hits = root and (game or currentHits()) or {}
 	local editing = state.page == "Hitboxes"
 	for i, h in ipairs(hits) do
 		local box = ui.boxes[i]
@@ -1703,10 +1782,15 @@ local function updateHitboxes(position)
 		local selected = editing and i == state.hitIndex
 		local near = math.abs(position - h.t) < 0.12
 		local active = selected or near or (editing and state.showAllHits)
-		box.Color = selected and color("AccentColor") or HIT_COLOR
+		box.Color = selected and color("AccentColor") or (game and GAME_HIT_COLOR or HIT_COLOR)
 		box.Transparency = not active and 1 or (selected or near) and 0.55 or 0.85
 		if active then
-			box.Size = Vector3.new(h.size[1], h.size[2], h.size[3])
+			local ball = h.shape == "Ball"
+			local shape = ball and Enum.PartType.Ball or Enum.PartType.Block
+			if box.Shape ~= shape then
+				box.Shape = shape
+			end
+			box.Size = ball and Vector3.one * h.size[1] or Vector3.new(h.size[1], h.size[2], h.size[3])
 			box.CFrame = root.CFrame * CFrame.new(h.offset[1], h.offset[2], h.offset[3])
 		end
 	end
@@ -1806,6 +1890,10 @@ function PreviewWindow.show(entry)
 	state.playing = true
 
 	rebuildRig()
+	local move = GameMoves.reaction(entry.id)
+	if move and ui.status.Text == "" then
+		setStatus("Game move: " .. move.name)
+	end
 	state.markersDirty = true
 	state.hitsDirty = true
 end

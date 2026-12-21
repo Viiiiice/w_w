@@ -292,14 +292,14 @@ function Reactions.hits(id)
 	return r and r.hits or {}
 end
 
-function Reactions.addManualHit(id, t, size, offset)
+function Reactions.addManualHit(id, t, size, offset, shape)
 	id = cleanId(id)
 	if not id then
 		return
 	end
 	local r = ensure(id)
 	r.hits = r.hits or {}
-	local hit = { t = math.max(0, t), n = 1, manual = true, size = table.clone(size), offset = table.clone(offset) }
+	local hit = { t = math.max(0, t), n = 1, manual = true, shape = shape, size = table.clone(size), offset = table.clone(offset) }
 	table.insert(r.hits, hit)
 	sortHits(r)
 	changed(id)

@@ -318,11 +318,25 @@ end
 
 function Engine.reactionFor(id)
 	local r = Reactions.get(id)
-	if (not r or #r.markers == 0) and Engine.settings.useGameMoves then
-		return GameMoves.reaction(id) or r
+	local fromGame = Engine.settings.useGameMoves and GameMoves.reaction(id)
+	if not fromGame or not r then
+		return fromGame or r
 	end
 
-	return r
+	local ownMarkers = #r.markers > 0
+	local ownHits = r.hits ~= nil and #r.hits > 0
+	if ownMarkers and ownHits then
+		return r
+	end
+
+	return {
+		name = fromGame.name,
+		game = true,
+		realTime = not ownMarkers,
+		learned = ownMarkers and r.learned,
+		markers = ownMarkers and r.markers or fromGame.markers,
+		hits = ownHits and r.hits or fromGame.hits
+	}
 end
 
 local function onPlayed(model, track, rawId)

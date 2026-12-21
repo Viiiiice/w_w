@@ -1,11 +1,13 @@
 local Config = require("Config")
 local Path = require("Util/Path")
+local Signal = require("Packages/Signal")
 local Names = require("Features/AnimationLogger/Names")
 
 local GameMoves = {
 	count = 0,
 	animations = 0,
 	forward = Config.AutoReact.GameHitboxForward,
+	Changed = Signal.new()
 }
 
 local moves
@@ -93,6 +95,7 @@ function GameMoves.load()
 	for _ in found do
 		GameMoves.count += 1
 	end
+	GameMoves.Changed:Fire()
 
 	return GameMoves.count > 0
 end
@@ -100,6 +103,7 @@ end
 function GameMoves.setForward(value)
 	GameMoves.forward = value
 	table.clear(cache)
+	GameMoves.Changed:Fire()
 end
 
 function GameMoves.reaction(id)
@@ -117,6 +121,7 @@ function GameMoves.reaction(id)
 	local scale, setback = weaponStats(entry.weapon, entry.name)
 	local size = math.max(move.Hitbox.X, move.Hitbox.Y, move.Hitbox.Z) * scale
 	local t = tonumber(move.Windup) or 0.3
+	local back = size * math.max(0, GameMoves.forward - setback)
 	r = {
 		name = entry.weapon and (entry.weapon .. " / " .. entry.name) or entry.name,
 		game = true,
@@ -129,7 +134,7 @@ function GameMoves.reaction(id)
 				t = t,
 				shape = "Ball",
 				size = { size, size, size },
-				offset = { 0, 0, -size * math.max(0, GameMoves.forward - setback) }
+				offset = { 0, 0, back > 0 and -back or 0 }
 			}
 		}
 	}

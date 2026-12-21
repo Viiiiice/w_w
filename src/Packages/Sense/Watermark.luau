@@ -13,6 +13,8 @@ local UPDATE_INTERVAL = 0.5
 
 local create = Util.create
 
+local lastPosition: UDim2? = nil
+
 local Watermark = {}
 Watermark.__index = Watermark
 
@@ -35,8 +37,27 @@ function Watermark.new(library: any, options: Types.WatermarkOptions): any
 	local root = autoFrame(library:GetGui(), Theme.Outline, 1)
 	root.Name = "Watermark"
 	root.AnchorPoint = Vector2.new(1, 0)
-	root.Position = UDim2.new(1, -12, 0, 12)
+	root.Position = lastPosition or UDim2.new(1, -12, 0, 12)
+	root.Active = true
 	self.Root = root
+
+	self._drag = library:Connect(root.InputBegan, function(input: InputObject)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+			return
+		end
+		local gui = library:GetGui()
+		local startMouse = Util.mouse()
+		local startPosition = root.AbsolutePosition - gui.AbsolutePosition + Vector2.new(root.AbsoluteSize.X, 0)
+
+		Util.drag(library, function(mouse: Vector2)
+			local delta = mouse - startMouse
+			local bounds, size = gui.AbsoluteSize, root.AbsoluteSize
+			local x = math.clamp(math.round(startPosition.X + delta.X), size.X, math.max(size.X, bounds.X))
+			local y = math.clamp(math.round(startPosition.Y + delta.Y), 0, math.max(0, bounds.Y - size.Y))
+			root.Position = UDim2.new(1, x - bounds.X, 0, y)
+			lastPosition = root.Position
+		end)
+	end)
 
 	local light1 = autoFrame(root, Theme.WindowBorderLight, 1)
 	local mid = autoFrame(light1, Theme.WindowBorderMid, 2)
@@ -103,6 +124,7 @@ end
 
 function Watermark.Destroy(self: any)
 	self.Library:Disconnect(self._connection)
+	self.Library:Disconnect(self._drag)
 	self.Root:Destroy()
 end
 

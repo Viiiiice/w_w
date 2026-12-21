@@ -25,7 +25,11 @@ Sense:SetWatermark({
 })
 
 local function notify(title, text, duration)
-	Sense:Notify({ Title = title, Text = text or "", Time = duration or 3 })
+	Sense:Notify({
+		Title = title,
+		Text = text or "",
+		Time = duration or 3
+	})
 end
 
 local ctx = {

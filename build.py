@@ -50,10 +50,12 @@ local function require(name)
 \tif typeof(name) ~= "string" then
 \t\treturn __load(name)
 \tend
+
 \tlocal cached = __cache[name]
 \tif cached ~= nil then
 \t\treturn cached
 \tend
+
 \tlocal node = script
 \tfor part in string.gmatch(name, "[^/]+") do
 \t\tnode = node:FindFirstChild(part)
@@ -61,10 +63,12 @@ local function require(name)
 \t\t\terror("module not found: " .. name, 2)
 \t\tend
 \tend
+
 \tlocal result = __load(node)(require)
 \tif result == nil then
 \t\tresult = true
 \tend
+
 \t__cache[name] = result
 \treturn result
 end
@@ -73,6 +77,7 @@ end
 SCRIPT_PATH = r"script(?:\.\w+)*"
 ALIAS = re.compile(r"^(\s*local\s+(\w+)\s*=\s*)(" + SCRIPT_PATH + r")(\s*)$", re.M)
 REQUIRE = re.compile(r"require\(\s*([A-Za-z_]\w*(?:\.\w+)*)\s*\)")
+LONG_OPEN = re.compile(r"\[(=*)\[")
 
 
 def sources():
@@ -127,9 +132,29 @@ def transform(body: str, name: str, path: Path, known: set) -> str:
     return REQUIRE.sub(req, body)
 
 
+def indent(body: str) -> str:
+    lines, close = [], None
+    for line in body.split("\n"):
+        lines.append(line if close or not line else "\t" + line)
+        pos = 0
+        while True:
+            if close:
+                end = line.find(close, pos)
+                if end < 0:
+                    break
+                pos, close = end + len(close), None
+            else:
+                match = LONG_OPEN.search(line, pos)
+                if not match:
+                    break
+                pos, close = match.end(), "]" + match.group(1) + "]"
+    return "\n".join(lines)
+
+
 def write_dev(files, names, bodies) -> None:
     wanted = {}
     for path, name, body in zip(files, names, bodies):
+        body = indent(body.rstrip("\n"))
         if name == ENTRY:
             wanted[DEV / "init.client.luau"] = f"{DEV_HEADER}\ndo\n{body}\nend\n"
         else:
