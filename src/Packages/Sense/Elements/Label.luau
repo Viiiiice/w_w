@@ -18,6 +18,13 @@ return function(groupbox: any, options: Types.LabelOptions): any
 		Parent = row,
 	})
 
+	if options.Wrap then
+		row.AutomaticSize = Enum.AutomaticSize.Y
+		label.Size = UDim2.new(1, -18, 0, 14)
+		label.AutomaticSize = Enum.AutomaticSize.Y
+		label.TextWrapped = true
+	end
+
 	function element:Set(text: string)
 		self.Value = text
 		label.Text = text

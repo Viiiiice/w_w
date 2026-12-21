@@ -63,6 +63,7 @@ export type TextboxOptions = {
 
 export type LabelOptions = {
 	Text: string,
+	Wrap: boolean?,
 }
 
 export type KeybindOptions = {

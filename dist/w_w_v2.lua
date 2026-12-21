@@ -1,4 +1,4 @@
--- w_w v2 build bcd089b, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 0446d8f, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -7400,6 +7400,13 @@ return function(groupbox: any, options: Types.LabelOptions): any
 		Parent = row,
 	})
 
+	if options.Wrap then
+		row.AutomaticSize = Enum.AutomaticSize.Y
+		label.Size = UDim2.new(1, -18, 0, 14)
+		label.AutomaticSize = Enum.AutomaticSize.Y
+		label.TextWrapped = true
+	end
+
 	function element:Set(text: string)
 		self.Value = text
 		label.Text = text
@@ -8862,6 +8869,7 @@ export type TextboxOptions = {
 
 export type LabelOptions = {
 	Text: string,
+	Wrap: boolean?,
 }
 
 export type KeybindOptions = {
@@ -10099,7 +10107,8 @@ function HomeTab.build(Window, features)
 
 		for _, change in ipairs(release.Changes) do
 			Log:AddLabel({
-				Text = "- " .. change
+				Text = "- " .. change,
+				Wrap = true
 			})
 		end
 	end
@@ -10606,7 +10615,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "bcd089b"
+	Id = "0446d8f"
 }
 end
 

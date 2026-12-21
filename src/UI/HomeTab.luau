@@ -71,7 +71,8 @@ function HomeTab.build(Window, features)
 
 		for _, change in ipairs(release.Changes) do
 			Log:AddLabel({
-				Text = "- " .. change
+				Text = "- " .. change,
+				Wrap = true
 			})
 		end
 	end
