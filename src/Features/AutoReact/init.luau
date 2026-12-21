@@ -370,6 +370,15 @@ function AutoReact.build(Tab, ctx)
 	})
 
 	Learn:AddToggle({
+		Text = "React to motion guesses",
+		Flag = "ReactUseSuggested",
+		Default = settings.useSuggested,
+		Callback = function(value)
+			settings.useSuggested = value
+		end,
+	})
+
+	Learn:AddToggle({
 		Text = "Notify when something is learned",
 		Flag = "ReactNotifyLearn",
 		Default = true,

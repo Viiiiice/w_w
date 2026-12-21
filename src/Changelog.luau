@@ -1,5 +1,16 @@
 return {
 	{
+		Version = "2.2.4",
+		Date = "2026-12-20",
+		Changes = {
+			"Animations tab: Guess markers from motion reads each logged attack's swing and adds a parry marker (dodge for heavy and grab moves)",
+			"Guesses never touch animations that already have markers, and matching hits from Learn replace them",
+			"Preview: right-click the timeline to guess one animation, a Guess filter, and a band showing the swing",
+			"Auto react: React to motion guesses setting",
+			"Preview markers now show up when an animation loads slowly"
+		}
+	},
+	{
 		Version = "2.2.3",
 		Date = "2026-12-20",
 		Changes = {

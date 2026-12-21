@@ -9,6 +9,8 @@ local Preview = require("Features/AnimationLogger/Preview")
 local Exporter = require("Features/AnimationLogger/Exporter")
 local Tracker = require("Features/AnimationLogger/Tracker")
 local PreviewWindow = require("Features/AnimationLogger/PreviewWindow")
+local Motion = require("Features/AutoReact/Motion")
+local Reactions = require("Features/AutoReact/Reactions")
 
 local LocalPlayer = Services.Players.LocalPlayer
 
@@ -264,6 +266,38 @@ function AnimationLogger.build(Tab, ctx)
 			notify(ok and "Saved" or "Save failed", result)
 		end,
 	})
+
+	Tools:AddButton({
+		Text = "Guess markers from motion",
+		Callback = function()
+			if Motion.running then
+				notify("Still guessing", "Wait for the current run to finish.")
+				return
+			end
+			notify("Guessing markers", "Reading the motion of logged attacks...")
+			task.spawn(function()
+				local result = Motion.guessLogged()
+				if not result then
+					return
+				end
+				notify(
+					"Motion guesses",
+					string.format(
+						"Added %d guesses (%d parry, %d dodge) out of %d attacks. %d skipped.",
+						result.added,
+						result.Parry,
+						result.Dash,
+						result.checked,
+						result.failed
+					)
+				)
+			end)
+		end,
+	})
+
+	ConfirmButton(Tools, "Remove motion guesses", function()
+		notify("Motion guesses", string.format("Removed %d", Reactions.clearSuggested()))
+	end)
 
 	ConfirmButton(Tools, "Clear log", Logger.clear)
 

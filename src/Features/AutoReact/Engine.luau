@@ -18,6 +18,7 @@ local Engine = {
 		enabled = false,
 		learn = false,
 		useLearned = true,
+		useSuggested = true,
 		useGameMoves = true,
 		learnAction = "Parry",
 		range = Config.AutoReact.Range,
@@ -420,6 +421,7 @@ function Engine.reactionFor(id)
 		realTime = not ownMarkers,
 		learned = ownMarkers and r.learned,
 		agree = ownMarkers and r.agree,
+		suggested = ownMarkers and r.suggested,
 		markers = ownMarkers and r.markers or fromGame.markers,
 		hits = ownHits and r.hits or fromGame.hits
 	}
@@ -464,6 +466,9 @@ local function onPlayed(model, track, rawId)
 		return
 	end
 	if not r or #r.markers == 0 or (r.learned and not (s.useLearned and Reactions.confirmed(r))) then
+		return
+	end
+	if r.suggested and not s.useSuggested then
 		return
 	end
 	if s.facingOnly and not facingMe(model) then

@@ -1,4 +1,4 @@
--- w_w v2 build fa1fbfe, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 0a30326, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -22,6 +22,17 @@ end
 
 __modules["Changelog"] = function()
 return {
+	{
+		Version = "2.2.4",
+		Date = "2026-12-20",
+		Changes = {
+			"Animations tab: Guess markers from motion reads each logged attack's swing and adds a parry marker (dodge for heavy and grab moves)",
+			"Guesses never touch animations that already have markers, and matching hits from Learn replace them",
+			"Preview: right-click the timeline to guess one animation, a Guess filter, and a band showing the swing",
+			"Auto react: React to motion guesses setting",
+			"Preview markers now show up when an animation loads slowly"
+		}
+	},
 	{
 		Version = "2.2.3",
 		Date = "2026-12-20",
@@ -149,6 +160,72 @@ return {
 		SampleSpread = 0.06,
 		HitsNeeded = 2,
 		HoldTime = 0.35,
+		Motion = {
+			MinSpeed = 30,
+			MaxLength = 2.5,
+			Offset = 0.03,
+			PeakLead = 0.08,
+			Floor = 0.35,
+			Strong = 0.6,
+			MaxRise = 0.15,
+			IgnoreEdges = 0.05,
+			JointRadius = 2,
+			Attack = {
+				"swing",
+				"slash",
+				"strike",
+				"sweep",
+				"cut",
+				"thrust",
+				"kick",
+				"attack",
+				"smash",
+				"scratch",
+				"punch",
+				"bash",
+				"slam",
+				"cleave",
+				"stab",
+				"claw",
+				"lunge",
+				"chop",
+				"smack",
+				"stomp",
+				"hit",
+			},
+			Skip = {
+				"idle",
+				"walk",
+				"run",
+				"dash",
+				"dodge",
+				"parry",
+				"block",
+				"stagger",
+				"emote",
+				"sheathe",
+				"unsheathe",
+				"summon",
+				"desummon",
+				"startup",
+				"loop",
+				"fishing",
+				"training",
+				"knockback",
+				"guardbreak",
+				"target",
+				"character",
+				"user",
+				"beam",
+				"shoot",
+				"cart",
+				"sit",
+			},
+			Dodge = {
+				"heavy",
+				"grab",
+			},
+		},
 		HitboxPadding = 2,
 		HitboxViewRange = 250,
 		GameHitboxForward = 0.5,
@@ -612,6 +689,7 @@ local Rig = require("Features/AnimationLogger/Rig")
 local Logger = require("Features/AnimationLogger/Logger")
 local Reactions = require("Features/AutoReact/Reactions")
 local GameMoves = require("Features/AutoReact/GameMoves")
+local Motion = require("Features/AutoReact/Motion")
 
 local UserInputService = Services.UserInputService
 local RunService = Services.RunService
@@ -1047,6 +1125,9 @@ local function matchesFilter(id)
 		return true
 	elseif filter == "Game" then
 		return GameMoves.reaction(id) ~= nil
+	elseif filter == "Guess" then
+		local r = Reactions.get(id)
+		return r ~= nil and r.suggested == true
 	end
 
 	local markers = Reactions.markers(id)
@@ -1093,7 +1174,10 @@ local function refreshList()
 		r.button.LayoutOrder = i
 		r.button.Visible = true
 		local tag = ""
-		if Reactions.has(entry.id) then
+		local saved = Reactions.get(entry.id)
+		if saved and saved.suggested then
+			tag = string.format(' <font color="#%s">○</font>', accent)
+		elseif Reactions.has(entry.id) then
 			tag = string.format(' <font color="#%s">●</font>', accent)
 		elseif GameMoves.reaction(entry.id) then
 			tag = string.format(' <font color="#%s">●</font>', GAME_HIT_COLOR:ToHex())
@@ -1159,6 +1243,15 @@ local function refreshTicks(markers)
 	end
 
 	local r = state.entry and Reactions.get(state.entry.id)
+	local swing = length > 0 and r and r.swing or nil
+	ui.swingBand.Visible = swing ~= nil
+	if swing then
+		local from = math.clamp(swing[1] / length, 0, 1)
+		local to = math.clamp(swing[3] / length, from, 1)
+		ui.swingBand.Position = UDim2.fromScale(from, 1)
+		ui.swingBand.Size = UDim2.new(to - from, 2, 0.3, 0)
+	end
+
 	local samples = r and r.samples or {}
 	for i, t in ipairs(samples) do
 		local tick = ui.sampleTicks[i]
@@ -1231,6 +1324,13 @@ local function refreshMarkers()
 		ui.markerInfo.Text = "Ignored: never reacted to."
 	elseif #markers == 0 then
 		ui.markerInfo.Text = "Right-click the timeline to add one."
+	elseif r and r.suggested then
+		local landed = Reactions.hitTime(r)
+		if landed then
+			ui.markerInfo.Text = string.format("Motion guess. %d hit(s) so far, at %.2fs.", #r.samples, landed)
+		else
+			ui.markerInfo.Text = string.format("Motion guess. %d matching hits replace it.", Reactions.hitsNeeded)
+		end
 	elseif r and r.learned and Reactions.confirmed(r) then
 		ui.markerInfo.Text = string.format("Learned: %d of %d hits landed at %.2fs.", r.agree or 0, #r.samples, markers[1].t)
 	elseif r and r.learned then
@@ -1652,6 +1752,28 @@ local function spotMenu(point, t)
 			end,
 		})
 	end
+	if #currentMarkers() == 0 then
+		table.insert(items, {
+			text = "Guess from motion",
+			run = function()
+				local entry = state.entry
+				setStatus("Reading the motion...")
+				task.spawn(function()
+					local guess, reason = Motion.guessOne(entry.id, entry.name)
+					if state.entry ~= entry then
+						return
+					end
+					if guess then
+						state.markerIndex = 1
+						ui.setPage("Markers")
+						setStatus(string.format("Guessed %s at %.2fs from the swing.", guess.action, guess.t))
+					else
+						setStatus("No guess: " .. tostring(reason), true)
+					end
+				end)
+			end,
+		})
+	end
 	table.insert(items, { separator = true })
 	table.insert(items, {
 		text = "Add hitbox",
@@ -1945,6 +2067,7 @@ local function build()
 		table.insert(filters, action)
 	end
 	table.insert(filters, "Game")
+	table.insert(filters, "Guess")
 	table.insert(filters, "None")
 
 	ui.filterLabels = {}
@@ -2094,6 +2217,15 @@ local function build()
 	})
 	ui.ticks = {}
 	ui.sampleTicks = {}
+	ui.swingBand = new("Frame", {
+		AnchorPoint = Vector2.new(0, 1),
+		BackgroundTransparency = 0.6,
+		BorderSizePixel = 0,
+		Visible = false,
+		ZIndex = 3,
+		Parent = ui.timelineInner,
+	})
+	theme(ui.swingBand, { BackgroundColor3 = "FontColor" })
 	ui.hitTicks = {}
 
 	local function seek(x)
@@ -2546,6 +2678,12 @@ local function step()
 
 	if state.listDirty and now - state.lastListRefresh > 0.3 then
 		refreshList()
+	end
+	local loaded = state.track and state.track.Length or 0
+	if loaded ~= state.shownLength then
+		state.shownLength = loaded
+		state.markersDirty = true
+		state.hitsDirty = true
 	end
 	if state.markersDirty then
 		refreshMarkers()
@@ -3062,6 +3200,8 @@ local Preview = require("Features/AnimationLogger/Preview")
 local Exporter = require("Features/AnimationLogger/Exporter")
 local Tracker = require("Features/AnimationLogger/Tracker")
 local PreviewWindow = require("Features/AnimationLogger/PreviewWindow")
+local Motion = require("Features/AutoReact/Motion")
+local Reactions = require("Features/AutoReact/Reactions")
 
 local LocalPlayer = Services.Players.LocalPlayer
 
@@ -3318,6 +3458,38 @@ function AnimationLogger.build(Tab, ctx)
 		end,
 	})
 
+	Tools:AddButton({
+		Text = "Guess markers from motion",
+		Callback = function()
+			if Motion.running then
+				notify("Still guessing", "Wait for the current run to finish.")
+				return
+			end
+			notify("Guessing markers", "Reading the motion of logged attacks...")
+			task.spawn(function()
+				local result = Motion.guessLogged()
+				if not result then
+					return
+				end
+				notify(
+					"Motion guesses",
+					string.format(
+						"Added %d guesses (%d parry, %d dodge) out of %d attacks. %d skipped.",
+						result.added,
+						result.Parry,
+						result.Dash,
+						result.checked,
+						result.failed
+					)
+				)
+			end)
+		end,
+	})
+
+	ConfirmButton(Tools, "Remove motion guesses", function()
+		notify("Motion guesses", string.format("Removed %d", Reactions.clearSuggested()))
+	end)
+
 	ConfirmButton(Tools, "Clear log", Logger.clear)
 
 	trove:Connect(Logger.Added, function(entry)
@@ -3389,6 +3561,7 @@ local Engine = {
 		enabled = false,
 		learn = false,
 		useLearned = true,
+		useSuggested = true,
 		useGameMoves = true,
 		learnAction = "Parry",
 		range = Config.AutoReact.Range,
@@ -3791,6 +3964,7 @@ function Engine.reactionFor(id)
 		realTime = not ownMarkers,
 		learned = ownMarkers and r.learned,
 		agree = ownMarkers and r.agree,
+		suggested = ownMarkers and r.suggested,
 		markers = ownMarkers and r.markers or fromGame.markers,
 		hits = ownHits and r.hits or fromGame.hits
 	}
@@ -3835,6 +4009,9 @@ local function onPlayed(model, track, rawId)
 		return
 	end
 	if not r or #r.markers == 0 or (r.learned and not (s.useLearned and Reactions.confirmed(r))) then
+		return
+	end
+	if r.suggested and not s.useSuggested then
 		return
 	end
 	if s.facingOnly and not facingMe(model) then
@@ -4279,6 +4456,485 @@ end
 return HitboxView
 end
 
+__modules["Features/AutoReact/Motion"] = function()
+local Services = require("Util/Services")
+local Config = require("Config")
+local Logger = require("Features/AnimationLogger/Logger")
+local Tracker = require("Features/AnimationLogger/Tracker")
+local Reactions = require("Features/AutoReact/Reactions")
+local GameMoves = require("Features/AutoReact/GameMoves")
+
+local KeyframeSequenceProvider = Services.KeyframeSequenceProvider
+local TweenService = Services.TweenService
+local LocalPlayer = Services.Players.LocalPlayer
+
+local Settings = Config.AutoReact.Motion
+local STEP = 1 / 60
+
+local Motion = {
+	running = false,
+}
+
+local POINTS = {
+	RightHand = 1,
+	LeftHand = 1,
+	["Right Arm"] = 1,
+	["Left Arm"] = 1,
+	RightFoot = 0.6,
+	LeftFoot = 0.6,
+	["Right Leg"] = 0.6,
+	["Left Leg"] = 0.6,
+	Head = 0.3,
+}
+
+local TIPS = {
+	["Right Arm"] = Vector3.new(0, -1, 0),
+	["Left Arm"] = Vector3.new(0, -1, 0),
+	["Right Leg"] = Vector3.new(0, -1, 0),
+	["Left Leg"] = Vector3.new(0, -1, 0),
+}
+
+local R6 = {
+	Torso = {
+		"HumanoidRootPart",
+		CFrame.new(0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 1, 0),
+		CFrame.new(0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 1, 0),
+	},
+	Head = {
+		"Torso",
+		CFrame.new(0, 1, 0, -1, 0, 0, 0, 0, 1, 0, 1, 0),
+		CFrame.new(0, -0.5, 0, -1, 0, 0, 0, 0, 1, 0, 1, 0),
+	},
+	["Right Arm"] = {
+		"Torso",
+		CFrame.new(1, 0.5, 0, 0, 0, 1, 0, 1, 0, -1, 0, 0),
+		CFrame.new(-0.5, 0.5, 0, 0, 0, 1, 0, 1, 0, -1, 0, 0),
+	},
+	["Left Arm"] = {
+		"Torso",
+		CFrame.new(-1, 0.5, 0, 0, 0, -1, 0, 1, 0, 1, 0, 0),
+		CFrame.new(0.5, 0.5, 0, 0, 0, -1, 0, 1, 0, 1, 0, 0),
+	},
+	["Right Leg"] = {
+		"Torso",
+		CFrame.new(1, -1, 0, 0, 0, 1, 0, 1, 0, -1, 0, 0),
+		CFrame.new(0.5, 1, 0, 0, 0, 1, 0, 1, 0, -1, 0, 0),
+	},
+	["Left Leg"] = {
+		"Torso",
+		CFrame.new(-1, -1, 0, 0, 0, -1, 0, 1, 0, 1, 0, 0),
+		CFrame.new(-0.5, 1, 0, 0, 0, -1, 0, 1, 0, 1, 0, 0),
+	},
+}
+
+local EASING = {
+	Linear = Enum.EasingStyle.Linear,
+	Cubic = Enum.EasingStyle.Cubic,
+	CubicV2 = Enum.EasingStyle.Cubic,
+	Elastic = Enum.EasingStyle.Elastic,
+	Bounce = Enum.EasingStyle.Bounce,
+}
+
+local DIRECTIONS = {
+	In = Enum.EasingDirection.In,
+	Out = Enum.EasingDirection.Out,
+	InOut = Enum.EasingDirection.InOut,
+}
+
+local profiles = {}
+
+local function words(name)
+	local out = {}
+	local spaced = name:gsub("(%l)(%u)", "%1 %2"):gsub("(%a)(%d)", "%1 %2"):lower()
+	for word in spaced:gmatch("%a+") do
+		table.insert(out, word)
+	end
+
+	return out
+end
+
+local function mentions(list, keys)
+	for _, word in ipairs(list) do
+		for _, key in ipairs(keys) do
+			if word:sub(1, #key) == key then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+function Motion.actionFor(name)
+	local list = words(name or "")
+	if mentions(list, Settings.Skip) or not mentions(list, Settings.Attack) then
+		return nil
+	end
+
+	return mentions(list, Settings.Dodge) and "Dash" or "Parry"
+end
+
+local function addJoints(joints, root)
+	if not root then
+		return
+	end
+
+	for _, motor in ipairs(root:GetDescendants()) do
+		if motor:IsA("Motor6D") and motor.Part0 and motor.Part1 and not joints[motor.Part1.Name] then
+			joints[motor.Part1.Name] = {
+				parent = motor.Part0.Name,
+				c0 = motor.C0,
+				c1 = motor.C1:Inverse(),
+			}
+		end
+	end
+end
+
+function Motion.joints()
+	local joints = {}
+	addJoints(joints, LocalPlayer.Character)
+	addJoints(joints, Tracker.folder())
+	for name, joint in pairs(R6) do
+		joints[name] = joints[name] or {
+			parent = joint[1],
+			c0 = joint[2],
+			c1 = joint[3]:Inverse(),
+		}
+	end
+
+	return joints
+end
+
+local function poseAt(keys, t)
+	if t <= keys[1].t then
+		return keys[1].cf
+	end
+
+	for i = 1, #keys - 1 do
+		local a, b = keys[i], keys[i + 1]
+		if t < b.t then
+			if a.style == "Constant" then
+				return a.cf
+			end
+
+			local alpha = (t - a.t) / math.max(b.t - a.t, 1e-4)
+			alpha = TweenService:GetValue(
+				alpha,
+				EASING[a.style] or Enum.EasingStyle.Linear,
+				DIRECTIONS[a.direction] or Enum.EasingDirection.In
+			)
+
+			return a.cf:Lerp(b.cf, alpha)
+		end
+	end
+
+	return keys[#keys].cf
+end
+
+local function readSequence(sequence)
+	local poses, length = {}, 0
+	for _, keyframe in ipairs(sequence:GetKeyframes()) do
+		length = math.max(length, keyframe.Time)
+		for _, pose in ipairs(keyframe:GetDescendants()) do
+			if pose:IsA("Pose") and pose.Weight > 0 then
+				poses[pose.Name] = poses[pose.Name] or {}
+				table.insert(poses[pose.Name], {
+					t = keyframe.Time,
+					cf = pose.CFrame,
+					style = pose.EasingStyle.Name,
+					direction = pose.EasingDirection.Name,
+				})
+			end
+		end
+	end
+
+	for _, keys in pairs(poses) do
+		table.sort(keys, function(a, b)
+			return a.t < b.t
+		end)
+	end
+
+	return poses, length
+end
+
+local function limbSpeeds(poses, joints, count)
+	local speeds, previous = {}, nil
+	for i = 0, count do
+		local t = i * STEP
+		local solved = {}
+		local function solve(name, depth)
+			local cf = solved[name]
+			if cf then
+				return cf
+			end
+
+			local joint = joints[name]
+			cf = CFrame.identity
+			if joint and depth < 12 then
+				local keys = poses[name]
+				cf = solve(joint.parent, depth + 1) * joint.c0 * (keys and poseAt(keys, t) or CFrame.identity) * joint.c1
+			end
+			solved[name] = cf
+
+			return cf
+		end
+
+		local points = {}
+		for name in pairs(POINTS) do
+			if joints[name] then
+				points[name] = (solve(name, 0) * CFrame.new(TIPS[name] or Vector3.zero)).Position
+			end
+		end
+
+		local speed = 0
+		if previous then
+			for name, position in pairs(points) do
+				speed = math.max(speed, (position - previous[name]).Magnitude / STEP * POINTS[name])
+			end
+		end
+		speeds[i] = speed
+		previous = points
+	end
+
+	return speeds
+end
+
+local function jointSpeeds(poses, count)
+	local speeds, previous = {}, {}
+	for i = 0, count do
+		local t = i * STEP
+		local speed = 0
+		for name, keys in pairs(poses) do
+			local cf = poseAt(keys, t)
+			local last = previous[name]
+			if last then
+				local _, angle = (last:Inverse() * cf):ToAxisAngle()
+				local moved = math.abs(angle) * Settings.JointRadius + (cf.Position - last.Position).Magnitude
+				speed = math.max(speed, moved / STEP)
+			end
+			previous[name] = cf
+		end
+		speeds[i] = speed
+	end
+
+	return speeds
+end
+
+local function smooth(raw, count)
+	local edge = math.floor(Settings.IgnoreEdges / STEP + 0.5)
+	for i = 0, count do
+		if i <= edge or i >= count - edge then
+			raw[i] = 0
+		end
+	end
+
+	local out = {}
+	for i = 0, count do
+		local total, n = 0, 0
+		for k = i - 2, i + 2 do
+			if raw[k] then
+				total += raw[k]
+				n += 1
+			end
+		end
+		out[i] = total / n
+	end
+
+	return out
+end
+
+local function peakOf(speeds, count)
+	local peak = 0
+	for i = 0, count do
+		peak = math.max(peak, speeds[i])
+	end
+
+	return peak
+end
+
+function Motion.profile(id, joints)
+	local cached = profiles[id]
+	if cached then
+		return cached
+	end
+
+	local ok, sequence = pcall(KeyframeSequenceProvider.GetKeyframeSequenceAsync, KeyframeSequenceProvider, "rbxassetid://" .. id)
+	if not ok or typeof(sequence) ~= "Instance" then
+		return nil, "couldn't load"
+	end
+	if sequence.Loop then
+		return nil, "looped"
+	end
+
+	local poses, length = readSequence(sequence)
+	if length <= 0 then
+		return nil, "empty"
+	end
+	if length > Settings.MaxLength then
+		return nil, "too long"
+	end
+
+	local count = math.floor(length / STEP + 0.5)
+	local speeds = smooth(limbSpeeds(poses, joints or Motion.joints(), count), count)
+	if peakOf(speeds, count) < Settings.MinSpeed then
+		speeds = smooth(jointSpeeds(poses, count), count)
+	end
+
+	local profile = {
+		length = length,
+		count = count,
+		speeds = speeds,
+	}
+	profiles[id] = profile
+
+	return profile
+end
+
+function Motion.swing(profile)
+	local speeds, count = profile.speeds, profile.count
+	local top = peakOf(speeds, count)
+	if top < Settings.MinSpeed then
+		return nil, "barely moves"
+	end
+
+	local i = 0
+	while i <= count do
+		if speeds[i] >= top * Settings.Floor then
+			local peak, at = 0, i
+			while i <= count and speeds[i] >= top * Settings.Floor do
+				if speeds[i] > peak then
+					peak, at = speeds[i], i
+				end
+				i += 1
+			end
+
+			if peak >= top * Settings.Strong then
+				local first = at
+				local reach = math.floor(Settings.MaxRise / STEP + 0.5)
+				while first > 0 and first > at - reach and speeds[first - 1] >= peak / 2 do
+					first -= 1
+				end
+
+				local last = at
+				while last < count and speeds[last + 1] >= peak / 2 do
+					last += 1
+				end
+
+				return {
+					start = first * STEP,
+					peak = at * STEP,
+					finish = last * STEP,
+				}
+			end
+		end
+		i += 1
+	end
+
+	return nil, "barely moves"
+end
+
+local function round(t)
+	return math.floor(t * 100 + 0.5) / 100
+end
+
+function Motion.guess(id, name, joints, force)
+	local action = Motion.actionFor(name) or (force and "Parry")
+	if not action then
+		return nil, "not an attack"
+	end
+
+	local profile, reason = Motion.profile(id, joints)
+	if not profile then
+		return nil, reason
+	end
+
+	local swing
+	swing, reason = Motion.swing(profile)
+	if not swing then
+		return nil, reason
+	end
+
+	return {
+		id = id,
+		t = round(math.min(math.max(swing.start + Settings.Offset, swing.peak - Settings.PeakLead), swing.finish)),
+		action = action,
+		swing = {
+			round(swing.start),
+			round(swing.peak),
+			round(swing.finish),
+		},
+	}
+end
+
+local function open(id)
+	local r = Reactions.get(id)
+
+	return not Reactions.isIgnored(id) and not (r and #r.markers > 0) and GameMoves.reaction(id) == nil
+end
+
+function Motion.guessLogged()
+	if Motion.running then
+		return nil
+	end
+	Motion.running = true
+
+	local result = {
+		checked = 0,
+		added = 0,
+		Parry = 0,
+		Dash = 0,
+		failed = 0,
+	}
+	local ok, err = pcall(function()
+		local joints = Motion.joints()
+		local found = {}
+		for _, entry in ipairs(Logger.list()) do
+			if open(entry.id) and Motion.actionFor(entry.name) then
+				result.checked += 1
+				local guess = Motion.guess(entry.id, entry.name, joints)
+				if guess then
+					table.insert(found, guess)
+					result[guess.action] += 1
+				else
+					result.failed += 1
+				end
+				task.wait()
+			end
+		end
+
+		local kept = {}
+		for _, guess in ipairs(found) do
+			if open(guess.id) then
+				table.insert(kept, guess)
+			end
+		end
+		result.added = Reactions.suggestMany(kept)
+	end)
+	Motion.running = false
+	if not ok then
+		warn("[w_w] motion guess failed:", err)
+	end
+
+	return result
+end
+
+function Motion.guessOne(id, name)
+	if not open(id) then
+		return nil, "already has markers"
+	end
+
+	local guess, reason = Motion.guess(id, name, nil, true)
+	if not guess then
+		return nil, reason
+	end
+	Reactions.suggestMany({ guess })
+
+	return guess
+end
+
+return Motion
+end
+
 __modules["Features/AutoReact/Reactions"] = function()
 local Services = require("Util/Services")
 local Config = require("Config")
@@ -4366,8 +5022,19 @@ local function migrate(r)
 	sortMarkers(r)
 	if r.learned then
 		relearn(r)
+		r.suggested = nil
 	else
 		r.agree = nil
+	end
+	if type(r.swing) == "table" then
+		for i = 1, 3 do
+			r.swing[i] = tonumber(r.swing[i]) or 0
+		end
+	else
+		r.swing = nil
+	end
+	if #r.markers == 0 then
+		r.suggested = nil
 	end
 	return r
 end
@@ -4483,6 +5150,7 @@ function Reactions.addMarker(id, t, action)
 	local r = ensure(id)
 	r.learned = false
 	r.agree = nil
+	r.suggested = nil
 	local marker = { t = math.max(0, t), action = action }
 	table.insert(r.markers, marker)
 	sortMarkers(r)
@@ -4503,6 +5171,7 @@ function Reactions.updateMarker(id, index, fields)
 	marker.t = math.max(0, marker.t)
 	r.learned = false
 	r.agree = nil
+	r.suggested = nil
 	sortMarkers(r)
 	changed(id)
 	return table.find(r.markers, marker)
@@ -4513,6 +5182,7 @@ function Reactions.removeMarker(id, index)
 	local r = id and Reactions.data[id]
 	if r and r.markers[index] then
 		table.remove(r.markers, index)
+		r.suggested = nil
 		changed(id)
 	end
 end
@@ -4532,7 +5202,14 @@ function Reactions.addSample(id, hit, defaultAction)
 		table.remove(samples, 1)
 	end
 
-	if r.learned or #r.markers == 0 then
+	if r.suggested then
+		local _, agree = estimate(samples)
+		if agree >= Reactions.hitsNeeded then
+			r.suggested = nil
+			r.learned = true
+			relearn(r)
+		end
+	elseif r.learned or #r.markers == 0 then
 		if #r.markers == 0 then
 			r.markers = { { t = hit, action = defaultAction } }
 		end
@@ -4541,6 +5218,58 @@ function Reactions.addSample(id, hit, defaultAction)
 	end
 	changed(id)
 	return r
+end
+
+function Reactions.suggestMany(guesses)
+	local added = 0
+	for _, guess in ipairs(guesses) do
+		local id = cleanId(guess.id)
+		local r = id and ensure(id)
+		if r and not r.ignored and #r.markers == 0 then
+			r.markers = { { t = math.max(0, guess.t), action = guess.action } }
+			r.swing = guess.swing
+			r.suggested = true
+			r.learned = false
+			r.agree = nil
+			added += 1
+		end
+	end
+	if added > 0 then
+		changed(nil)
+	end
+
+	return added
+end
+
+function Reactions.suggestedCount()
+	local n = 0
+	for _, r in pairs(Reactions.data) do
+		if r.suggested then
+			n += 1
+		end
+	end
+
+	return n
+end
+
+function Reactions.clearSuggested()
+	local removed = 0
+	for id, r in pairs(Reactions.data) do
+		if r.suggested then
+			removed += 1
+			r.suggested = nil
+			r.swing = nil
+			r.markers = {}
+			if #r.samples == 0 and not (r.hits and #r.hits > 0) and not r.ignored then
+				Reactions.data[id] = nil
+			end
+		end
+	end
+	if removed > 0 then
+		changed(nil)
+	end
+
+	return removed
 end
 
 local function sortHits(r)
@@ -4690,6 +5419,8 @@ function Reactions.describe(id)
 	end
 	if r.learned then
 		text ..= string.format(" (learned, %d hit%s)", r.agree or 0, r.agree == 1 and "" or "s")
+	elseif r.suggested then
+		text ..= " (motion guess)"
 	end
 	return text
 end
@@ -5066,6 +5797,15 @@ function AutoReact.build(Tab, ctx)
 		Step = 1,
 		Callback = function(value)
 			Reactions.hitsNeeded = value
+		end,
+	})
+
+	Learn:AddToggle({
+		Text = "React to motion guesses",
+		Flag = "ReactUseSuggested",
+		Default = settings.useSuggested,
+		Callback = function(value)
+			settings.useSuggested = value
 		end,
 	})
 
@@ -11765,7 +12505,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "fa1fbfe"
+	Id = "0a30326"
 }
 end
 

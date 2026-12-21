@@ -4,6 +4,7 @@ local Rig = require("Features/AnimationLogger/Rig")
 local Logger = require("Features/AnimationLogger/Logger")
 local Reactions = require("Features/AutoReact/Reactions")
 local GameMoves = require("Features/AutoReact/GameMoves")
+local Motion = require("Features/AutoReact/Motion")
 
 local UserInputService = Services.UserInputService
 local RunService = Services.RunService
@@ -439,6 +440,9 @@ local function matchesFilter(id)
 		return true
 	elseif filter == "Game" then
 		return GameMoves.reaction(id) ~= nil
+	elseif filter == "Guess" then
+		local r = Reactions.get(id)
+		return r ~= nil and r.suggested == true
 	end
 
 	local markers = Reactions.markers(id)
@@ -485,7 +489,10 @@ local function refreshList()
 		r.button.LayoutOrder = i
 		r.button.Visible = true
 		local tag = ""
-		if Reactions.has(entry.id) then
+		local saved = Reactions.get(entry.id)
+		if saved and saved.suggested then
+			tag = string.format(' <font color="#%s">○</font>', accent)
+		elseif Reactions.has(entry.id) then
 			tag = string.format(' <font color="#%s">●</font>', accent)
 		elseif GameMoves.reaction(entry.id) then
 			tag = string.format(' <font color="#%s">●</font>', GAME_HIT_COLOR:ToHex())
@@ -551,6 +558,15 @@ local function refreshTicks(markers)
 	end
 
 	local r = state.entry and Reactions.get(state.entry.id)
+	local swing = length > 0 and r and r.swing or nil
+	ui.swingBand.Visible = swing ~= nil
+	if swing then
+		local from = math.clamp(swing[1] / length, 0, 1)
+		local to = math.clamp(swing[3] / length, from, 1)
+		ui.swingBand.Position = UDim2.fromScale(from, 1)
+		ui.swingBand.Size = UDim2.new(to - from, 2, 0.3, 0)
+	end
+
 	local samples = r and r.samples or {}
 	for i, t in ipairs(samples) do
 		local tick = ui.sampleTicks[i]
@@ -623,6 +639,13 @@ local function refreshMarkers()
 		ui.markerInfo.Text = "Ignored: never reacted to."
 	elseif #markers == 0 then
 		ui.markerInfo.Text = "Right-click the timeline to add one."
+	elseif r and r.suggested then
+		local landed = Reactions.hitTime(r)
+		if landed then
+			ui.markerInfo.Text = string.format("Motion guess. %d hit(s) so far, at %.2fs.", #r.samples, landed)
+		else
+			ui.markerInfo.Text = string.format("Motion guess. %d matching hits replace it.", Reactions.hitsNeeded)
+		end
 	elseif r and r.learned and Reactions.confirmed(r) then
 		ui.markerInfo.Text = string.format("Learned: %d of %d hits landed at %.2fs.", r.agree or 0, #r.samples, markers[1].t)
 	elseif r and r.learned then
@@ -1044,6 +1067,28 @@ local function spotMenu(point, t)
 			end,
 		})
 	end
+	if #currentMarkers() == 0 then
+		table.insert(items, {
+			text = "Guess from motion",
+			run = function()
+				local entry = state.entry
+				setStatus("Reading the motion...")
+				task.spawn(function()
+					local guess, reason = Motion.guessOne(entry.id, entry.name)
+					if state.entry ~= entry then
+						return
+					end
+					if guess then
+						state.markerIndex = 1
+						ui.setPage("Markers")
+						setStatus(string.format("Guessed %s at %.2fs from the swing.", guess.action, guess.t))
+					else
+						setStatus("No guess: " .. tostring(reason), true)
+					end
+				end)
+			end,
+		})
+	end
 	table.insert(items, { separator = true })
 	table.insert(items, {
 		text = "Add hitbox",
@@ -1337,6 +1382,7 @@ local function build()
 		table.insert(filters, action)
 	end
 	table.insert(filters, "Game")
+	table.insert(filters, "Guess")
 	table.insert(filters, "None")
 
 	ui.filterLabels = {}
@@ -1486,6 +1532,15 @@ local function build()
 	})
 	ui.ticks = {}
 	ui.sampleTicks = {}
+	ui.swingBand = new("Frame", {
+		AnchorPoint = Vector2.new(0, 1),
+		BackgroundTransparency = 0.6,
+		BorderSizePixel = 0,
+		Visible = false,
+		ZIndex = 3,
+		Parent = ui.timelineInner,
+	})
+	theme(ui.swingBand, { BackgroundColor3 = "FontColor" })
 	ui.hitTicks = {}
 
 	local function seek(x)
@@ -1938,6 +1993,12 @@ local function step()
 
 	if state.listDirty and now - state.lastListRefresh > 0.3 then
 		refreshList()
+	end
+	local loaded = state.track and state.track.Length or 0
+	if loaded ~= state.shownLength then
+		state.shownLength = loaded
+		state.markersDirty = true
+		state.hitsDirty = true
 	end
 	if state.markersDirty then
 		refreshMarkers()

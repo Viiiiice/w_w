@@ -84,8 +84,19 @@ local function migrate(r)
 	sortMarkers(r)
 	if r.learned then
 		relearn(r)
+		r.suggested = nil
 	else
 		r.agree = nil
+	end
+	if type(r.swing) == "table" then
+		for i = 1, 3 do
+			r.swing[i] = tonumber(r.swing[i]) or 0
+		end
+	else
+		r.swing = nil
+	end
+	if #r.markers == 0 then
+		r.suggested = nil
 	end
 	return r
 end
@@ -201,6 +212,7 @@ function Reactions.addMarker(id, t, action)
 	local r = ensure(id)
 	r.learned = false
 	r.agree = nil
+	r.suggested = nil
 	local marker = { t = math.max(0, t), action = action }
 	table.insert(r.markers, marker)
 	sortMarkers(r)
@@ -221,6 +233,7 @@ function Reactions.updateMarker(id, index, fields)
 	marker.t = math.max(0, marker.t)
 	r.learned = false
 	r.agree = nil
+	r.suggested = nil
 	sortMarkers(r)
 	changed(id)
 	return table.find(r.markers, marker)
@@ -231,6 +244,7 @@ function Reactions.removeMarker(id, index)
 	local r = id and Reactions.data[id]
 	if r and r.markers[index] then
 		table.remove(r.markers, index)
+		r.suggested = nil
 		changed(id)
 	end
 end
@@ -250,7 +264,14 @@ function Reactions.addSample(id, hit, defaultAction)
 		table.remove(samples, 1)
 	end
 
-	if r.learned or #r.markers == 0 then
+	if r.suggested then
+		local _, agree = estimate(samples)
+		if agree >= Reactions.hitsNeeded then
+			r.suggested = nil
+			r.learned = true
+			relearn(r)
+		end
+	elseif r.learned or #r.markers == 0 then
 		if #r.markers == 0 then
 			r.markers = { { t = hit, action = defaultAction } }
 		end
@@ -259,6 +280,58 @@ function Reactions.addSample(id, hit, defaultAction)
 	end
 	changed(id)
 	return r
+end
+
+function Reactions.suggestMany(guesses)
+	local added = 0
+	for _, guess in ipairs(guesses) do
+		local id = cleanId(guess.id)
+		local r = id and ensure(id)
+		if r and not r.ignored and #r.markers == 0 then
+			r.markers = { { t = math.max(0, guess.t), action = guess.action } }
+			r.swing = guess.swing
+			r.suggested = true
+			r.learned = false
+			r.agree = nil
+			added += 1
+		end
+	end
+	if added > 0 then
+		changed(nil)
+	end
+
+	return added
+end
+
+function Reactions.suggestedCount()
+	local n = 0
+	for _, r in pairs(Reactions.data) do
+		if r.suggested then
+			n += 1
+		end
+	end
+
+	return n
+end
+
+function Reactions.clearSuggested()
+	local removed = 0
+	for id, r in pairs(Reactions.data) do
+		if r.suggested then
+			removed += 1
+			r.suggested = nil
+			r.swing = nil
+			r.markers = {}
+			if #r.samples == 0 and not (r.hits and #r.hits > 0) and not r.ignored then
+				Reactions.data[id] = nil
+			end
+		end
+	end
+	if removed > 0 then
+		changed(nil)
+	end
+
+	return removed
 end
 
 local function sortHits(r)
@@ -408,6 +481,8 @@ function Reactions.describe(id)
 	end
 	if r.learned then
 		text ..= string.format(" (learned, %d hit%s)", r.agree or 0, r.agree == 1 and "" or "s")
+	elseif r.suggested then
+		text ..= " (motion guess)"
 	end
 	return text
 end
