@@ -10,6 +10,12 @@ local LocalPlayer = Players.LocalPlayer
 local UPDATE_INTERVAL = 0.2
 local LOW_HEALTH = Color3.fromRGB(230, 60, 60)
 local BAR_BACK = Color3.fromRGB(15, 15, 15)
+local LIMBS = {
+	{ "LeftArm", "LA" },
+	{ "RightArm", "RA" },
+	{ "LeftLeg", "LL" },
+	{ "RightLeg", "RL" }
+}
 
 local function group(enabled, color)
 	return {
@@ -20,6 +26,7 @@ local function group(enabled, color)
 		weapon = true,
 		health = true,
 		posture = true,
+		limbs = false,
 		chams = false,
 		boxes = false,
 		boxStyle = "Full",
@@ -193,6 +200,36 @@ local function updatePosture(entry)
 	setFill(entry.postureFill, max > 0 and p.Value / max or 0, settings.colors.posture)
 end
 
+local function limbText(model)
+	local labels = {}
+	local first
+	local same = true
+
+	for _, limb in LIMBS do
+		local value = model:GetAttribute("SlayerLimbBreak_" .. limb[1])
+		if type(value) == "number" then
+			local shown = string.format("%.1f", value)
+			first = first or shown
+			same = same and shown == first
+			table.insert(labels, limb[2] .. " " .. shown)
+		end
+	end
+
+	if #labels == #LIMBS and same then
+		return "Limbs " .. first
+	end
+
+	return table.concat(labels, " ")
+end
+
+local function updateLimbs(entry)
+	local limbs = if entry.opts.limbs then limbText(entry.model) else ""
+	entry.limbs.Visible = limbs ~= ""
+	if entry.limbs.Text ~= limbs then
+		entry.limbs.Text = limbs
+	end
+end
+
 local function updateInfo(entry)
 	local opts = entry.opts
 	local parts = {}
@@ -222,8 +259,8 @@ local function style(entry)
 	entry.name.Visible = opts.names
 	entry.healthBar.Visible = opts.health
 	entry.gui.MaxDistance = settings.range
-	entry.gui.Enabled = opts.names or opts.distance or opts.weapon or opts.health or opts.posture
-	for _, label in { entry.name, entry.info } do
+	entry.gui.Enabled = opts.names or opts.distance or opts.weapon or opts.health or opts.posture or opts.limbs
+	for _, label in { entry.name, entry.info, entry.limbs } do
 		label.TextSize = settings.textSize
 		label.Size = UDim2.new(1, 0, 0, settings.textSize + 2)
 	end
@@ -237,6 +274,7 @@ local function style(entry)
 	updateHealth(entry)
 	updatePosture(entry)
 	updateInfo(entry)
+	updateLimbs(entry)
 end
 
 local function removeEntry(model)
@@ -311,10 +349,11 @@ local function addEntry(model)
 		distance = math.huge,
 		postureValue = model:FindFirstChild("Posture"),
 		name = text(gui, 1),
-		info = text(gui, 2)
+		info = text(gui, 2),
+		limbs = text(gui, 3)
 	}
-	entry.healthBar, entry.healthFill = bar(gui, 3, 3)
-	entry.postureBar, entry.postureFill = bar(gui, 4, 2)
+	entry.healthBar, entry.healthFill = bar(gui, 4, 3)
+	entry.postureBar, entry.postureFill = bar(gui, 5, 2)
 
 	entryTrove:Connect(humanoid.HealthChanged, function()
 		updateHealth(entry)
@@ -327,6 +366,11 @@ local function addEntry(model)
 			updatePosture(entry)
 		end)
 	end
+	entryTrove:Connect(model.AttributeChanged, function(name)
+		if entry.opts.limbs and string.find(name, "SlayerLimbBreak_", 1, true) and not string.find(name, "LastHit", 1, true) then
+			updateLimbs(entry)
+		end
+	end)
 	entryTrove:Connect(model.AncestryChanged, function(_, parent)
 		if not parent then
 			removeEntry(model)

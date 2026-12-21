@@ -219,72 +219,10 @@ function Reactions.addSample(id, hit, defaultAction)
 	return r
 end
 
-local function vec(v)
-	return { math.floor(v.X * 100 + 0.5) / 100, math.floor(v.Y * 100 + 0.5) / 100, math.floor(v.Z * 100 + 0.5) / 100 }
-end
-
 local function sortHits(r)
 	table.sort(r.hits, function(a, b)
 		return a.t < b.t
 	end)
-end
-
-function Reactions.addHit(id, t, size, offset, defaultAction)
-	id = cleanId(id)
-	if not id then
-		return
-	end
-	if Reactions.isIgnored(id) then
-		return nil, false
-	end
-	local r = ensure(id)
-	r.hits = r.hits or {}
-
-	for _, h in ipairs(r.hits) do
-		if h.manual and math.abs(h.t - t) < 0.08 then
-			return r, false
-		end
-	end
-
-	local merged
-	for _, h in ipairs(r.hits) do
-		if not h.manual and math.abs(h.t - t) < 0.08 then
-			h.t = (h.t * h.n + t) / (h.n + 1)
-			h.n += 1
-			h.size = vec(Vector3.new(
-				math.max(h.size[1], size.X),
-				math.max(h.size[2], size.Y),
-				math.max(h.size[3], size.Z)
-			))
-			h.offset = vec(offset)
-			merged = h
-			break
-		end
-	end
-	if not merged then
-		table.insert(r.hits, { t = t, n = 1, size = vec(size), offset = vec(offset) })
-		sortHits(r)
-		local recorded = 0
-		for i = #r.hits, 1, -1 do
-			if not r.hits[i].manual then
-				recorded += 1
-				if recorded > 8 then
-					table.remove(r.hits, i)
-				end
-			end
-		end
-	end
-
-	if r.learned or #r.markers == 0 then
-		local action = r.markers[1] and r.markers[1].action or defaultAction
-		r.markers = {}
-		for _, h in ipairs(r.hits) do
-			table.insert(r.markers, { t = h.t, action = action })
-		end
-		r.learned = true
-	end
-	changed(id)
-	return r, merged == nil
 end
 
 function Reactions.hits(id)

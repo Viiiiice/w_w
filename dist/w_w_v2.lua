@@ -1,4 +1,4 @@
--- w_w v2 build 30d7b27, bundled by build.py. Edit src/ instead.
+-- w_w v2 build bb5f678, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -22,6 +22,16 @@ end
 
 __modules["Changelog"] = function()
 return {
+	{
+		Version = "2.2.1",
+		Date = "2026-12-20",
+		Changes = {
+			"ESP: limb break option shows each player's limb break meter",
+			"Tab icons are drawn at their real size again, so they stay sharp",
+			"Taller default window and groupboxes squeeze less, so Auto react boxes start bigger",
+			"Removed the Combat events log and hitbox recording (game move data covers hitboxes)"
+		}
+	},
 	{
 		Version = "2.2.0",
 		Date = "2026-12-20",
@@ -91,7 +101,7 @@ __modules["Config"] = function()
 return {
 	Title = "w_w",
 	ToggleKey = Enum.KeyCode.RightControl,
-	WindowSize = Vector2.new(720, 600),
+	WindowSize = Vector2.new(720, 680),
 
 	RootFolder = "w_w",
 	ConfigFolder = "w_w/v2/configs",
@@ -117,9 +127,6 @@ return {
 		LearnWindow = 1.5,
 		Cooldown = 0.08,
 		MaxSamples = 8,
-		HitboxModule = "ReplicatedStorage.Shared.Utils.HitboxUtils",
-		EffectRemote = "ReplicatedStorage.Network.Effect",
-		EventFolder = "w_w/events",
 		HitboxPadding = 2,
 		HitboxViewRange = 250,
 		GameHitboxForward = 0.5,
@@ -3284,323 +3291,12 @@ end
 return AnimationLogger
 end
 
-__modules["Features/AutoReact/CombatEvents"] = function()
-local Services = require("Util/Services")
-local Config = require("Config")
-local Signal = require("Packages/Signal")
-local Path = require("Util/Path")
-local Tracker = require("Features/AnimationLogger/Tracker")
-local Logger = require("Features/AnimationLogger/Logger")
-
-local Players = Services.Players
-local LocalPlayer = Players.LocalPlayer
-
-local CombatEvents = {
-	settings = {
-		logging = false,
-		combatOnly = true,
-		animations = true,
-		range = 60,
-	},
-	lines = {},
-	short = {},
-	connected = false,
-	Event = Signal.new(),
-	Logged = Signal.new(),
-}
-
-local MAX_LINES = 500
-local WORDS = {
-	"Swing",
-	"Hit",
-	"Parry",
-	"Block",
-	"Feint",
-	"Dodge",
-	"Guard",
-	"Clash",
-	"Telegraph",
-	"Counter",
-	"Stun",
-	"Attack",
-	"Slash",
-}
-
-local startedAt = os.clock()
-local lastEvent = setmetatable({}, { __mode = "k" })
-local swingAt = setmetatable({}, { __mode = "k" })
-local hookRemote
-
-local function isCombat(name)
-	for _, word in ipairs(WORDS) do
-		if string.find(name, word, 1, true) then
-			return true
-		end
-	end
-	return false
-end
-
-local function rootOf(model)
-	return model and (model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart)
-end
-
-local function distanceTo(model)
-	local mine, theirs = rootOf(LocalPlayer.Character), rootOf(model)
-	if not mine or not theirs then
-		return nil
-	end
-	return (mine.Position - theirs.Position).Magnitude
-end
-
-local function nameOf(model)
-	if model == LocalPlayer.Character then
-		return "me"
-	end
-	local player = Players:GetPlayerFromCharacter(model)
-	return player and player.Name or model.Name
-end
-
-local function describe(value, depth)
-	local kind = typeof(value)
-	if kind == "Instance" then
-		return value:IsA("Model") and nameOf(value) or value.Name
-	elseif kind == "number" then
-		return string.format("%g", math.floor(value * 1000 + 0.5) / 1000)
-	elseif kind == "string" or kind == "boolean" or kind == "nil" then
-		return tostring(value)
-	elseif kind == "Vector3" then
-		return string.format("(%.1f %.1f %.1f)", value.X, value.Y, value.Z)
-	elseif kind == "CFrame" then
-		return describe(value.Position)
-	elseif kind == "table" then
-		if (depth or 0) >= 1 then
-			return "{...}"
-		end
-		local parts, count = {}, 0
-		for key, item in pairs(value) do
-			count += 1
-			if count > 4 then
-				table.insert(parts, "...")
-				break
-			end
-			local prefix = type(key) == "number" and "" or tostring(key) .. "="
-			table.insert(parts, prefix .. describe(item, (depth or 0) + 1))
-		end
-		return "{" .. table.concat(parts, " ") .. "}"
-	end
-	return kind
-end
-
-local function push(at, text, short)
-	if #CombatEvents.lines == 0 then
-		startedAt = at
-	end
-	local stamp = string.format("%.3f", at - startedAt)
-	table.insert(CombatEvents.lines, stamp .. "  " .. text)
-	table.insert(CombatEvents.short, stamp .. " " .. (short or text))
-	if #CombatEvents.lines > MAX_LINES then
-		table.remove(CombatEvents.lines, 1)
-		table.remove(CombatEvents.short, 1)
-	end
-	CombatEvents.Logged:Fire()
-end
-
-local function timing(model, name, at)
-	local parts = {}
-	local previous = lastEvent[model]
-	if previous and at - previous.at < 3 then
-		table.insert(parts, string.format("+%.3f after %s", at - previous.at, previous.name))
-	end
-	local started = swingAt[model]
-	if started and previous and started ~= previous.at and at - started < 3 then
-		table.insert(parts, string.format("+%.3f since swing start", at - started))
-	end
-	if string.find(name, "SwingStart", 1, true) or string.find(name, "Telegraph", 1, true) then
-		if not started or at - started > 0.5 then
-			swingAt[model] = at
-		end
-	end
-	lastEvent[model] = { at = at, name = name }
-	return table.concat(parts, ", ")
-end
-
-local function onEffect(name, args, count, at)
-	CombatEvents.Event:Fire(name, args, at)
-	local s = CombatEvents.settings
-	if not s.logging or type(name) ~= "string" then
-		return
-	end
-	if s.combatOnly and not isCombat(name) then
-		return
-	end
-
-	local model, involvesMe = nil, false
-	for i = 1, count do
-		local value = args[i]
-		if typeof(value) == "Instance" and value:IsA("Model") then
-			model = model or value
-			if value == LocalPlayer.Character then
-				involvesMe = true
-			end
-		end
-	end
-	local distance = model and distanceTo(model)
-	if distance and distance > s.range and not involvesMe then
-		return
-	end
-
-	local parts = { name }
-	for i = 1, count do
-		table.insert(parts, describe(args[i]))
-	end
-	if distance then
-		table.insert(parts, string.format("%.1f studs", distance))
-	end
-	local short = table.concat(parts, " ")
-	if model then
-		local gap = timing(model, name, at)
-		if gap ~= "" then
-			table.insert(parts, gap)
-		end
-	end
-	push(at, table.concat(parts, "  "), short)
-end
-
-function CombatEvents.note(text)
-	if CombatEvents.settings.logging then
-		push(os.clock(), "* " .. text)
-	end
-end
-
-function CombatEvents.ensure()
-	if not CombatEvents.connected and hookRemote then
-		CombatEvents.connected = hookRemote()
-	end
-	return CombatEvents.connected
-end
-
-function CombatEvents.text(header)
-	local out = table.clone(CombatEvents.lines)
-	if header then
-		table.insert(out, 1, header)
-	end
-	return table.concat(out, "\n")
-end
-
-function CombatEvents.save(header)
-	if not writefile then
-		return nil
-	end
-	local folder = Config.AutoReact.EventFolder
-	if makefolder and not (isfolder and isfolder(folder)) then
-		pcall(makefolder, Config.RootFolder)
-		pcall(makefolder, folder)
-	end
-	local key = game.GameId ~= 0 and game.GameId or game.PlaceId
-	local file = string.format("%s/%d-%s.txt", folder, key, os.date("%Y%m%d-%H%M%S"))
-	local ok = pcall(writefile, file, CombatEvents.text(header))
-	return ok and file or nil
-end
-
-function CombatEvents.clear()
-	table.clear(CombatEvents.lines)
-	table.clear(CombatEvents.short)
-	table.clear(lastEvent)
-	table.clear(swingAt)
-	CombatEvents.Logged:Fire()
-end
-
-function CombatEvents.start(trove)
-	local remoteTrove = trove:Extend()
-	hookRemote = function()
-		remoteTrove:Clean()
-		local remote = Path.find(Config.AutoReact.EffectRemote)
-		if not remote or not remote:IsA("RemoteEvent") then
-			return false
-		end
-		remoteTrove:Connect(remote.OnClientEvent, function(batch, ...)
-			local at = os.clock()
-			if type(batch) == "table" and type(batch[1]) == "table" and batch[1].name ~= nil then
-				for _, effect in ipairs(batch) do
-					local args = type(effect.args) == "table" and effect.args or {}
-					onEffect(effect.name, args, args.n or #args, at)
-				end
-			else
-				local args = table.pack(batch, ...)
-				onEffect("(unbatched)", args, args.n, at)
-			end
-		end)
-		return true
-	end
-	CombatEvents.connected = hookRemote()
-
-	trove:Connect(Tracker.Played, function(model, track, rawId)
-		local s = CombatEvents.settings
-		if not s.logging or not s.animations or track.Looped then
-			return
-		end
-		local distance = distanceTo(model)
-		if model ~= LocalPlayer.Character and (not distance or distance > s.range) then
-			return
-		end
-		local id = tostring(rawId):match("%d+") or "?"
-		local entry = Logger.get(id)
-		local at = os.clock()
-		local parts = {
-			"anim",
-			nameOf(model),
-			id,
-			entry and entry.name or track.Name,
-			string.format("length %.2fs", track.Length),
-		}
-		local short = table.concat(parts, " ")
-		local gap = timing(model, "anim " .. id, at)
-		if gap ~= "" then
-			table.insert(parts, gap)
-		end
-		push(at, table.concat(parts, "  "), short)
-	end)
-
-	local charTrove = trove:Extend()
-	local function watch(character)
-		charTrove:Clean()
-		if not character then
-			return
-		end
-		local humanoid = character:FindFirstChildOfClass("Humanoid") or character:WaitForChild("Humanoid", 10)
-		if not humanoid or character ~= LocalPlayer.Character then
-			return
-		end
-		local last = humanoid.Health
-		charTrove:Connect(humanoid.HealthChanged, function(health)
-			if health < last - 0.01 then
-				CombatEvents.note(string.format("I took %.1f damage", last - health))
-			end
-			last = health
-		end)
-	end
-	trove:Connect(LocalPlayer.CharacterAdded, function(character)
-		task.spawn(watch, character)
-	end)
-	task.spawn(watch, LocalPlayer.Character)
-
-	trove:Add(function()
-		CombatEvents.settings.logging = false
-		CombatEvents.connected = false
-		hookRemote = nil
-	end)
-end
-
-return CombatEvents
-end
-
 __modules["Features/AutoReact/Engine"] = function()
 local Services = require("Util/Services")
 local Config = require("Config")
 local Signal = require("Packages/Signal")
 local Tracker = require("Features/AnimationLogger/Tracker")
 local Reactions = require("Features/AutoReact/Reactions")
-local Hitboxes = require("Features/AutoReact/Hitboxes")
 local HitboxView = require("Features/AutoReact/HitboxView")
 local GameMoves = require("Features/AutoReact/GameMoves")
 
@@ -3631,7 +3327,6 @@ local Engine = {
 		facingAngle = 70,
 		keys = table.clone(Config.AutoReact.Keys),
 	},
-	Fired = Signal.new(),
 	Learned = Signal.new(),
 }
 
@@ -3717,7 +3412,6 @@ function Engine.send(action)
 	pcall(press, code)
 	task.delay(0.03, pcall, release, code)
 
-	Engine.Fired:Fire(action)
 	return true
 end
 
@@ -4045,18 +3739,6 @@ function Engine.start(trove)
 	Reactions.load()
 	GameMoves.load()
 
-	Hitboxes.start(trove)
-	trove:Connect(Hitboxes.Recorded, function(id, t, size, offset)
-		HitboxView.show(LocalPlayer.Character, {
-			size = { size.X, size.Y, size.Z },
-			offset = { offset.X, offset.Y, offset.Z },
-		}, 0.35, 0, true)
-		local r, isNew = Reactions.addHit(id, t, size, offset, Engine.settings.learnAction)
-		if isNew then
-			Engine.Learned:Fire(id, r, "hitbox")
-		end
-	end)
-
 	watchTrove = trove:Extend()
 	trove:Connect(Tracker.Played, onPlayed)
 
@@ -4252,8 +3934,7 @@ local HitboxView = {
 	transparency = 0.3,
 	colors = {
 		inside = Color3.fromRGB(255, 70, 70),
-		outside = Color3.fromRGB(110, 180, 255),
-		mine = Color3.fromRGB(80, 220, 120)
+		outside = Color3.fromRGB(110, 180, 255)
 	}
 }
 
@@ -4314,10 +3995,6 @@ local function status(entry, now)
 	end
 
 	local track = entry.track
-	if not track then
-		return "show"
-	end
-
 	if not track.IsPlaying then
 		return "done"
 	end
@@ -4350,11 +4027,8 @@ local function step()
 			local cf = Reactions.hitCFrame(root, entry.hit)
 			box.CFrame = cf
 
-			local color = entry.color
-			if not color then
-				local inside = mine and Reactions.inside(cf, entry.hit, mine.Position, entry.padding)
-				color = inside and colors.inside or colors.outside
-			end
+			local inside = mine and Reactions.inside(cf, entry.hit, mine.Position, entry.padding)
+			local color = inside and colors.inside or colors.outside
 			if box.Color ~= color then
 				box.Color = color
 			end
@@ -4397,21 +4071,6 @@ function HitboxView.follow(model, track, r, padding, elapsed)
 	end
 end
 
-function HitboxView.show(model, hit, duration, padding, mine)
-	if not HitboxView.enabled then
-		return
-	end
-
-	add({
-		model = model,
-		hit = hit,
-		expires = os.clock() + duration,
-		padding = padding or 0,
-		color = mine and HitboxView.colors.mine or nil
-	})
-	step()
-end
-
 function HitboxView.setTransparency(value)
 	HitboxView.transparency = value
 	for _, entry in active do
@@ -4436,164 +4095,6 @@ function HitboxView.clear()
 end
 
 return HitboxView
-end
-
-__modules["Features/AutoReact/Hitboxes"] = function()
-local Services = require("Util/Services")
-local Config = require("Config")
-local Signal = require("Packages/Signal")
-local Tracker = require("Features/AnimationLogger/Tracker")
-local Path = require("Util/Path")
-
-local LocalPlayer = Services.Players.LocalPlayer
-
-local Hitboxes = {
-	enabled = false,
-	Recorded = Signal.new(),
-}
-
-local METHODS = { GetPartsInPart = true, GetPartBoundsInBox = true, GetPartBoundsInRadius = true }
-
-local installed = false
-local original
-local patched = {}
-local lastMove
-
-local function record(method, a, b)
-	local move = lastMove
-	if not move or not move.track.IsPlaying then
-		return
-	end
-	local t = move.track.TimePosition
-	if move.lastT and math.abs(t - move.lastT) < 0.15 then
-		return
-	end
-	move.lastT = t
-	local character = LocalPlayer.Character
-	local root = character and character.HumanoidRootPart
-	if not root then
-		return
-	end
-
-	local cf, size
-	if method == "GetPartsInPart" then
-		if typeof(a) ~= "Instance" then
-			return
-		end
-		cf, size = a.CFrame, a.Size
-	elseif method == "GetPartBoundsInBox" then
-		if typeof(a) ~= "CFrame" or typeof(b) ~= "Vector3" then
-			return
-		end
-		cf, size = a, b
-	else
-		if typeof(a) ~= "Vector3" or type(b) ~= "number" then
-			return
-		end
-		cf, size = a, b
-	end
-
-	task.defer(function(rootCFrame, id, t)
-		local position = typeof(cf) == "CFrame" and cf.Position or cf
-		local boxSize = typeof(size) == "Vector3" and size or Vector3.one * size * 2
-		Hitboxes.Recorded:Fire(id, t, boxSize, rootCFrame:PointToObjectSpace(position))
-	end, root.CFrame, move.id, t)
-end
-
-local function findModule()
-	local module = Path.find(Config.AutoReact.HitboxModule)
-	return module and module:IsA("ModuleScript") and module or nil
-end
-
-local function patchModule()
-	local module = findModule()
-	if not module then
-		return false
-	end
-	local ok, lib = pcall(require, module)
-	if not ok or type(lib) ~= "table" then
-		return false
-	end
-	for name in pairs(METHODS) do
-		local fn = rawget(lib, name)
-		if type(fn) == "function" then
-			patched[name] = { lib = lib, fn = fn }
-			lib[name] = function(...)
-				if Hitboxes.enabled then
-					local args = table.pack(...)
-					local first = typeof(args[1]) == "table" and 2 or 1
-					pcall(record, name, args[first], args[first + 1])
-				end
-				return fn(...)
-			end
-		end
-	end
-	return next(patched) ~= nil
-end
-
-function Hitboxes.install(mode)
-	if installed then
-		return true
-	end
-	if mode ~= "Namecall" and patchModule() then
-		installed = "module"
-		return true
-	end
-	if not (hookmetamethod and getnamecallmethod and checkcaller) then
-		return false
-	end
-	local wrap = newcclosure or function(f)
-		return f
-	end
-	original = hookmetamethod(
-		game,
-		"__namecall",
-		wrap(function(self, ...)
-			if Hitboxes.enabled and self == workspace and not checkcaller() then
-				local method = getnamecallmethod()
-				if METHODS[method] then
-					pcall(record, method, ...)
-				end
-			end
-			return original(self, ...)
-		end)
-	)
-	installed = "namecall"
-	return true
-end
-
-function Hitboxes.mode()
-	return installed
-end
-
-function Hitboxes.uninstall()
-	if installed == "namecall" and original then
-		pcall(hookmetamethod, game, "__namecall", original)
-	end
-	for name, p in pairs(patched) do
-		p.lib[name] = p.fn
-	end
-	table.clear(patched)
-	installed = false
-end
-
-function Hitboxes.start(trove)
-	trove:Connect(Tracker.Played, function(model, track, rawId)
-		if model == LocalPlayer.Character and not track.Looped then
-			local id = tostring(rawId):match("%d+")
-			if id then
-				lastMove = { id = id, track = track }
-			end
-		end
-	end)
-	trove:Add(function()
-		Hitboxes.enabled = false
-		Hitboxes.uninstall()
-		lastMove = nil
-	end)
-end
-
-return Hitboxes
 end
 
 __modules["Features/AutoReact/Reactions"] = function()
@@ -4818,72 +4319,10 @@ function Reactions.addSample(id, hit, defaultAction)
 	return r
 end
 
-local function vec(v)
-	return { math.floor(v.X * 100 + 0.5) / 100, math.floor(v.Y * 100 + 0.5) / 100, math.floor(v.Z * 100 + 0.5) / 100 }
-end
-
 local function sortHits(r)
 	table.sort(r.hits, function(a, b)
 		return a.t < b.t
 	end)
-end
-
-function Reactions.addHit(id, t, size, offset, defaultAction)
-	id = cleanId(id)
-	if not id then
-		return
-	end
-	if Reactions.isIgnored(id) then
-		return nil, false
-	end
-	local r = ensure(id)
-	r.hits = r.hits or {}
-
-	for _, h in ipairs(r.hits) do
-		if h.manual and math.abs(h.t - t) < 0.08 then
-			return r, false
-		end
-	end
-
-	local merged
-	for _, h in ipairs(r.hits) do
-		if not h.manual and math.abs(h.t - t) < 0.08 then
-			h.t = (h.t * h.n + t) / (h.n + 1)
-			h.n += 1
-			h.size = vec(Vector3.new(
-				math.max(h.size[1], size.X),
-				math.max(h.size[2], size.Y),
-				math.max(h.size[3], size.Z)
-			))
-			h.offset = vec(offset)
-			merged = h
-			break
-		end
-	end
-	if not merged then
-		table.insert(r.hits, { t = t, n = 1, size = vec(size), offset = vec(offset) })
-		sortHits(r)
-		local recorded = 0
-		for i = #r.hits, 1, -1 do
-			if not r.hits[i].manual then
-				recorded += 1
-				if recorded > 8 then
-					table.remove(r.hits, i)
-				end
-			end
-		end
-	end
-
-	if r.learned or #r.markers == 0 then
-		local action = r.markers[1] and r.markers[1].action or defaultAction
-		r.markers = {}
-		for _, h in ipairs(r.hits) do
-			table.insert(r.markers, { t = h.t, action = action })
-		end
-		r.learned = true
-	end
-	changed(id)
-	return r, merged == nil
 end
 
 function Reactions.hits(id)
@@ -5027,23 +4466,19 @@ return Reactions
 end
 
 __modules["Features/AutoReact"] = function()
-local Config = require("Config")
 local Logger = require("Features/AnimationLogger/Logger")
 local LazyDropdown = require("Util/LazyDropdown")
 local ConfirmButton = require("Util/ConfirmButton")
 local PreviewWindow = require("Features/AnimationLogger/PreviewWindow")
 local Reactions = require("Features/AutoReact/Reactions")
 local Engine = require("Features/AutoReact/Engine")
-local Hitboxes = require("Features/AutoReact/Hitboxes")
 local HitboxView = require("Features/AutoReact/HitboxView")
 local GameMoves = require("Features/AutoReact/GameMoves")
-local CombatEvents = require("Features/AutoReact/CombatEvents")
-local Clipboard = require("Util/Clipboard")
 
 local AutoReact = {
 	Title = "Auto react",
 	Icon = "bolt",
-	IgnoreOptions = { "ReactSaved", "ReactEventLog" },
+	IgnoreOptions = { "ReactSaved" },
 }
 
 local function labelFor(id)
@@ -5059,7 +4494,6 @@ function AutoReact.build(Tab, ctx)
 		labelToId = {},
 		selectedId = nil,
 		summaryDirty = true,
-		eventsDirty = true,
 		notifyLearn = true,
 	}
 
@@ -5194,7 +4628,6 @@ function AutoReact.build(Tab, ctx)
 
 	local hitboxInfo = Boxes:AddLabel({ Text = "0 moves with a hitbox" })
 	local gameInfo = Boxes:AddLabel({ Text = "Game moves: loading" })
-	local hookMode = "Auto"
 
 	Boxes:AddToggle({
 		Text = "Use hitboxes for range",
@@ -5228,32 +4661,6 @@ function AutoReact.build(Tab, ctx)
 		Step = 5,
 		Callback = function(value)
 			GameMoves.setForward(value / 100)
-		end,
-	})
-
-	Boxes:AddToggle({
-		Text = "Record my hitboxes",
-		Flag = "ReactRecordHitboxes",
-		Default = false,
-		Callback = function(value)
-			if value and not Hitboxes.install(hookMode) then
-				notify("Hitboxes", "Couldn't hook the hitbox function in this game. Make them in the preview window instead.")
-			end
-			Hitboxes.enabled = value
-		end,
-	})
-
-	Boxes:AddDropdown({
-		Text = "Record hook",
-		Flag = "ReactHitboxHook",
-		Options = { "Auto", "Namecall" },
-		Default = "Auto",
-		Callback = function(value)
-			hookMode = value or "Auto"
-			if Hitboxes.mode() then
-				Hitboxes.uninstall()
-				Hitboxes.install(hookMode)
-			end
 		end,
 	})
 
@@ -5314,90 +4721,6 @@ function AutoReact.build(Tab, ctx)
 			HitboxView.colors.outside = color
 		end,
 	})
-
-	local Events = Tab:AddGroupbox({ Name = "Combat events", Side = "Left" })
-	local events = CombatEvents.settings
-	local eventStatus = Events:AddLabel({ Text = "Off" })
-	local eventRows = {}
-	for i = 1, 6 do
-		eventRows[i] = Events:AddLabel({ Text = "" })
-	end
-
-	Events:AddToggle({
-		Text = "Log combat events",
-		Flag = "ReactEventLog",
-		Default = false,
-		Callback = function(value)
-			events.logging = value
-			if value and not CombatEvents.ensure() then
-				notify("Combat events", "Couldn't find " .. Config.AutoReact.EffectRemote .. " in this game.")
-			end
-			state.eventsDirty = true
-		end,
-	})
-
-	Events:AddToggle({
-		Text = "Only combat events",
-		Flag = "ReactEventCombatOnly",
-		Default = events.combatOnly,
-		Callback = function(value)
-			events.combatOnly = value
-		end,
-	})
-
-	Events:AddToggle({
-		Text = "Include animations",
-		Flag = "ReactEventAnims",
-		Default = events.animations,
-		Callback = function(value)
-			events.animations = value
-		end,
-	})
-
-	Events:AddSlider({
-		Text = "Log range",
-		Flag = "ReactEventRange",
-		Suffix = " studs",
-		Default = events.range,
-		Min = 10,
-		Max = 500,
-		Step = 5,
-		Callback = function(value)
-			events.range = value
-		end,
-	})
-
-	local function eventHeader()
-		return string.format(
-			"w_w combat events | game %d | ping %d ms | %s",
-			game.GameId ~= 0 and game.GameId or game.PlaceId,
-			math.floor(Engine.ping() * 1000 + 0.5),
-			os.date("%Y-%m-%d %H:%M:%S")
-		)
-	end
-
-	Events:AddButton({
-		Text = "Copy log",
-		Callback = function()
-			if #CombatEvents.lines == 0 then
-				notify("Combat events", "Nothing logged yet.")
-			elseif Clipboard.copy(CombatEvents.text(eventHeader())) then
-				notify("Combat events", string.format("Copied %d lines.", #CombatEvents.lines))
-			else
-				notify("Combat events", "This executor can't copy to the clipboard. Use Save to file.")
-			end
-		end,
-	})
-
-	Events:AddButton({
-		Text = "Save to file",
-		Callback = function()
-			local file = CombatEvents.save(eventHeader())
-			notify("Combat events", file and ("Saved to " .. file) or "Couldn't save the log.")
-		end,
-	})
-
-	ConfirmButton(Events, "Clear log", CombatEvents.clear)
 
 	local Keys = Tab:AddGroupbox({ Name = "Keys", Side = "Right" })
 
@@ -5585,46 +4908,15 @@ function AutoReact.build(Tab, ctx)
 			list.markDirty()
 		end
 	end)
-	trove:Connect(CombatEvents.Logged, function()
-		state.eventsDirty = true
-	end)
-	trove:Connect(Engine.Fired, function(action)
-		CombatEvents.note("pressed " .. action)
-	end)
-
-	trove:Connect(Engine.Learned, function(id, r, source)
+	trove:Connect(Engine.Learned, function(id, r)
 		if state.notifyLearn and r then
-			notify(source == "hitbox" and "Hitbox recorded" or "Learned", labelFor(id))
+			notify("Learned", labelFor(id))
 		end
 	end)
-
-	local function refreshEvents()
-		state.eventsDirty = false
-		local short = CombatEvents.short
-		local status
-		if not events.logging then
-			status = "Off"
-		elseif not CombatEvents.connected then
-			status = "Effect remote not found"
-		else
-			status = string.format("Logging, %d lines", #CombatEvents.lines)
-		end
-		eventStatus:Set(status)
-		for i, row in ipairs(eventRows) do
-			local line = short[#short - #eventRows + i] or ""
-			if #line > 44 then
-				line = string.sub(line, 1, 42) .. ".."
-			end
-			row:Set(line)
-		end
-	end
 
 	local lastPing
 	trove:Spawn(function()
 		while true do
-			if state.eventsDirty then
-				pcall(refreshEvents)
-			end
 			if state.summaryDirty then
 				state.summaryDirty = false
 				pcall(function()
@@ -5653,7 +4945,6 @@ function AutoReact.build(Tab, ctx)
 	end)
 
 	Engine.start(trove)
-	CombatEvents.start(trove)
 
 	if GameMoves.count > 0 then
 		gameInfo:Set(string.format("Game moves: %d (%d anims)", GameMoves.count, GameMoves.animations))
@@ -5917,6 +5208,12 @@ local LocalPlayer = Players.LocalPlayer
 local UPDATE_INTERVAL = 0.2
 local LOW_HEALTH = Color3.fromRGB(230, 60, 60)
 local BAR_BACK = Color3.fromRGB(15, 15, 15)
+local LIMBS = {
+	{ "LeftArm", "LA" },
+	{ "RightArm", "RA" },
+	{ "LeftLeg", "LL" },
+	{ "RightLeg", "RL" }
+}
 
 local function group(enabled, color)
 	return {
@@ -5927,6 +5224,7 @@ local function group(enabled, color)
 		weapon = true,
 		health = true,
 		posture = true,
+		limbs = false,
 		chams = false,
 		boxes = false,
 		boxStyle = "Full",
@@ -6100,6 +5398,36 @@ local function updatePosture(entry)
 	setFill(entry.postureFill, max > 0 and p.Value / max or 0, settings.colors.posture)
 end
 
+local function limbText(model)
+	local labels = {}
+	local first
+	local same = true
+
+	for _, limb in LIMBS do
+		local value = model:GetAttribute("SlayerLimbBreak_" .. limb[1])
+		if type(value) == "number" then
+			local shown = string.format("%.1f", value)
+			first = first or shown
+			same = same and shown == first
+			table.insert(labels, limb[2] .. " " .. shown)
+		end
+	end
+
+	if #labels == #LIMBS and same then
+		return "Limbs " .. first
+	end
+
+	return table.concat(labels, " ")
+end
+
+local function updateLimbs(entry)
+	local limbs = if entry.opts.limbs then limbText(entry.model) else ""
+	entry.limbs.Visible = limbs ~= ""
+	if entry.limbs.Text ~= limbs then
+		entry.limbs.Text = limbs
+	end
+end
+
 local function updateInfo(entry)
 	local opts = entry.opts
 	local parts = {}
@@ -6129,8 +5457,8 @@ local function style(entry)
 	entry.name.Visible = opts.names
 	entry.healthBar.Visible = opts.health
 	entry.gui.MaxDistance = settings.range
-	entry.gui.Enabled = opts.names or opts.distance or opts.weapon or opts.health or opts.posture
-	for _, label in { entry.name, entry.info } do
+	entry.gui.Enabled = opts.names or opts.distance or opts.weapon or opts.health or opts.posture or opts.limbs
+	for _, label in { entry.name, entry.info, entry.limbs } do
 		label.TextSize = settings.textSize
 		label.Size = UDim2.new(1, 0, 0, settings.textSize + 2)
 	end
@@ -6144,6 +5472,7 @@ local function style(entry)
 	updateHealth(entry)
 	updatePosture(entry)
 	updateInfo(entry)
+	updateLimbs(entry)
 end
 
 local function removeEntry(model)
@@ -6218,10 +5547,11 @@ local function addEntry(model)
 		distance = math.huge,
 		postureValue = model:FindFirstChild("Posture"),
 		name = text(gui, 1),
-		info = text(gui, 2)
+		info = text(gui, 2),
+		limbs = text(gui, 3)
 	}
-	entry.healthBar, entry.healthFill = bar(gui, 3, 3)
-	entry.postureBar, entry.postureFill = bar(gui, 4, 2)
+	entry.healthBar, entry.healthFill = bar(gui, 4, 3)
+	entry.postureBar, entry.postureFill = bar(gui, 5, 2)
 
 	entryTrove:Connect(humanoid.HealthChanged, function()
 		updateHealth(entry)
@@ -6234,6 +5564,11 @@ local function addEntry(model)
 			updatePosture(entry)
 		end)
 	end
+	entryTrove:Connect(model.AttributeChanged, function(name)
+		if entry.opts.limbs and string.find(name, "SlayerLimbBreak_", 1, true) and not string.find(name, "LastHit", 1, true) then
+			updateLimbs(entry)
+		end
+	end)
 	entryTrove:Connect(model.AncestryChanged, function(_, parent)
 		if not parent then
 			removeEntry(model)
@@ -6424,11 +5759,13 @@ local WIDTH_RATIO = 0.55
 local SAMPLES = {
 	Players = {
 		name = "Player",
-		info = "35m  Katana"
+		info = "35m  Katana",
+		limbs = "Limbs 3.4"
 	},
 	NPCs = {
 		name = "Bandit",
-		info = "35m  Water"
+		info = "35m  Water",
+		limbs = "Limbs 1.2"
 	}
 }
 
@@ -6624,6 +5961,9 @@ function Preview.build(Box, trove)
 		if #info > 0 then
 			table.insert(stack, { kind = "text", text = table.concat(info, "  "), color = Color3.new(1, 1, 1) })
 		end
+		if opts.limbs then
+			table.insert(stack, { kind = "text", text = sample.limbs, color = Color3.new(1, 1, 1) })
+		end
 		if opts.health then
 			table.insert(stack, { kind = "bar", height = 3, fraction = HEALTH, color = Esp.healthColor(HEALTH) })
 		end
@@ -6741,6 +6081,7 @@ local function groupBox(Tab, side, title, prefix, colorFlag, opts)
 		{ "Weapon / breathing", "Weapon", "weapon" },
 		{ "Health bar", "Health", "health" },
 		{ "Posture bar", "Posture", "posture" },
+		{ "Limb break", "Limbs", "limbs" },
 		{ "Outline", "Chams", "chams" },
 	} do
 		Box:AddToggle({
@@ -8486,342 +7827,308 @@ end
 
 __modules["Packages/Sense/Icons"] = function()
 -- Icons
--- Built-in tab icons, drawn from plain frames so they need no uploaded images and can be recoloured.
--- Each icon is 28 rows of 28 digits; a digit is that pixel's opacity from 0 (empty) to 4 (solid).
--- Use one with window:AddTab({Name = "World", Icon = "globe"}).
--- Names: crosshair, eye, globe, gear, user, sliders, bolt, list, shield, search
+-- Built-in tab icons, drawn from shapes at the exact size they are shown so they stay sharp at any tab height.
 -- Container: ReplicatedStorage.Sense
 
 local Texture = require("Packages/Sense/Texture")
 local Util = require("Packages/Sense/Util")
 
-local MAX_LEVEL = 4
+local UNITS = 28
+local LEVELS = 8
+local SETTLE_TIME = 0.15
 
 local Icons = {}
 
-Icons.Size = 28
+local gear = {
+	{"circle", 14, 14, 9.2},
+}
 
-Icons.Data = {
-	crosshair = {
-		"0000000000000000000000000000",
-		"0000000000000341000000000000",
-		"0000000000000341000000000000",
-		"0000000000000341000000000000",
-		"0000000000000341000000000000",
-		"0000000000000341000000000000",
-		"0000000000123443210000000000",
-		"0000000002444444443000000000",
-		"0000000034421441244300000000",
-		"0000000244100010013430000000",
-		"0000001441000000000441000000",
-		"0000002420000000000243000000",
-		"0000003410000120000044000000",
-		"0333334440001442000344333330",
-		"0444444441002442000444444441",
-		"0111113410000220000144111110",
-		"0000002420000000000243000000",
-		"0000001441000000000341000000",
-		"0000000343000000003430000000",
-		"0000000034420341234300000000",
-		"0000000003444444443000000000",
-		"0000000000134444310000000000",
-		"0000000000000341000000000000",
-		"0000000000000341000000000000",
-		"0000000000000341000000000000",
-		"0000000000000341000000000000",
-		"0000000000000341000000000000",
-		"0000000000000010000000000000",
-	},
-	eye = {
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000123333210000000000",
-		"0000000013444444443100000000",
-		"0000000244421111244420000000",
-		"0000002442000000002443000000",
-		"0000034310001221000134310000",
-		"0000343000034444300003440000",
-		"0003430000344224430000343000",
-		"0144300001441220341000034410",
-		"0343000002422442242000003430",
-		"0343000002422442242000003430",
-		"0144300001440220342000034410",
-		"0003430000343223430000343000",
-		"0000343000034444310003440000",
-		"0000034310001222000134310000",
-		"0000002442000000002443000000",
-		"0000000244421001244420000000",
-		"0000000013444444443100000000",
-		"0000000000123443210000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-	},
-	globe = {
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000234444320000000000",
-		"0000000024444444444200000000",
-		"0000000344344113434431000000",
-		"0000003431242001431344100000",
-		"0000034311441111341134300000",
-		"0000244444444444444444420000",
-		"0000442223422222243222441000",
-		"0002430003410000143000242000",
-		"0003420003410000044000143000",
-		"0004410004400000044000044000",
-		"0004433334433333344433344100",
-		"0004444444444444444444444100",
-		"0004411114411111144111144000",
-		"0003410003410000044000143000",
-		"0002430003410000043000242000",
-		"0000441112421111143111441000",
-		"0000244444444444444444430000",
-		"0000034422442222442234400000",
-		"0000014431341001430344100000",
-		"0000001344343003434441000000",
-		"0000000024444444444300000000",
-		"0000000001234444321000000000",
-		"0000000000000110000000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-	},
-	gear = {
-		"0000000000000000000000000000",
-		"0000000000012222100000000000",
-		"0000000000014444100000000000",
-		"0000001000024444200001000000",
-		"0000014300024444200034100000",
-		"0000144441134444311444410000",
-		"0001444444444444444444441000",
-		"0000344444444444444444430000",
-		"0000144444444444444444410000",
-		"0000014444444444444444100000",
-		"0000014444431001344444200000",
-		"0112234444300000034444322110",
-		"0244444444100000014444444420",
-		"0244444444000000004444444420",
-		"0244444444000000004444444420",
-		"0244444444100000014444444420",
-		"0112234444300000034444422110",
-		"0000014444431001344444200000",
-		"0000014444444444444444100000",
-		"0000144444444444444444410000",
-		"0000344444444444444444430000",
-		"0001444444444444444444441000",
-		"0000144441234444421444410000",
-		"0000014300024444200034100000",
-		"0000001000024444200001000000",
-		"0000000000024444200000000000",
-		"0000000000012222100000000000",
-		"0000000000000000000000000000",
-	},
-	user = {
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000001221000000000000",
-		"0000000000134444410000000000",
-		"0000000001444444441000000000",
-		"0000000003444444444000000000",
-		"0000000014444444444200000000",
-		"0000000024444444444200000000",
-		"0000000024444444444200000000",
-		"0000000014444444444200000000",
-		"0000000004444444444000000000",
-		"0000000001444444442000000000",
-		"0000000000144444420000000000",
-		"0000000000002222000000000000",
-		"0000000000000000000000000000",
-		"0000000000234444320000000000",
-		"0000000024444444444200000000",
-		"0000000344444444444431000000",
-		"0000003444444444444444100000",
-		"0000034444444444444444300000",
-		"0000244444444444444444420000",
-		"0000444444444444444444441000",
-		"0002444444444444444444442000",
-		"0003444444444444444444443000",
-		"0004444444444444444444444000",
-		"0004444444444444444444444100",
-		"0001111111111111111111111000",
-	},
-	sliders = {
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000011000000000000000000",
-		"0000001344310000000000000000",
-		"0000003433430000000000000000",
-		"0003344300344333333333333000",
-		"0004444300344444444444444100",
-		"0001113433431111111111111000",
-		"0000001344310000000000000000",
-		"0000000011000000001100000000",
-		"0000000000000000134431000000",
-		"0000000000000000343343000000",
-		"0003333333333334430034433000",
-		"0004444444444444430034444100",
-		"0001111111111111343343111000",
-		"0000000000000000134431000000",
-		"0000000000011000001100000000",
-		"0000000001344310000000000000",
-		"0000000003433430000000000000",
-		"0003333344300344333333333000",
-		"0004444444300344444444444100",
-		"0001111113433431111111111000",
-		"0000000001344310000000000000",
-		"0000000000011000000000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-	},
-	bolt = {
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000000001000000000000",
-		"0000000000000014000000000000",
-		"0000000000000033000000000000",
-		"0000000000000243000000000000",
-		"0000000000001443000000000000",
-		"0000000000004442000000000000",
-		"0000000000034442000000000000",
-		"0000000000244441000000000000",
-		"0000000001444441000000000000",
-		"0000000004444442222222000000",
-		"0000000034444444444442000000",
-		"0000000244444444444420000000",
-		"0000001444444444444300000000",
-		"0000002222223444444000000000",
-		"0000000000003444441000000000",
-		"0000000000003444420000000000",
-		"0000000000004444200000000000",
-		"0000000000014443000000000000",
-		"0000000000024440000000000000",
-		"0000000000034410000000000000",
-		"0000000000034200000000000000",
-		"0000000000043000000000000000",
-		"0000000000130000000000000000",
-		"0000000000110000000000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-	},
-	list = {
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000232000111111111111111000",
-		"0001444100444444444444444100",
-		"0001444100444444444444444100",
-		"0000232000111111111111111000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000232000111111111111111000",
-		"0001444100444444444444444100",
-		"0001444100444444444444444100",
-		"0000232000111111111111111000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000232000111111111111111000",
-		"0001444100444444444444444100",
-		"0001444100444444444444444100",
-		"0000232000111111111111111000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-	},
-	shield = {
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000002332000000000000",
-		"0000000001344444432000000000",
-		"0000001344444444444431000000",
-		"0000244444442443444444430000",
-		"0000444443100341012444441000",
-		"0000444200000341000014441000",
-		"0000444000000341000003441000",
-		"0000444000000341000003441000",
-		"0000444000000341000003441000",
-		"0000444000000341000003441000",
-		"0000444000000341000003441000",
-		"0000344100000341000004440000",
-		"0000244200000341000024420000",
-		"0000044300000341000034410000",
-		"0000034410000341000144300000",
-		"0000014420000341000244200000",
-		"0000004440000341000344000000",
-		"0000002441000341001443000000",
-		"0000001444200341024441000000",
-		"0000000244430341344420000000",
-		"0000000013444444443100000000",
-		"0000000000244444430000000000",
-		"0000000000014444100000000000",
-		"0000000000000331000000000000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-	},
-	search = {
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-		"0000000000111000000000000000",
-		"0000000134444431000000000000",
-		"0000003444444444300000000000",
-		"0000034432101234430000000000",
-		"0000344200000002443000000000",
-		"0001442000000000244100000000",
-		"0003430000000000034300000000",
-		"0004420000000000024400000000",
-		"0014410000000000014410000000",
-		"0014400000000000004410000000",
-		"0014410000000000014410000000",
-		"0004420000000000024400000000",
-		"0003430000000000034300000000",
-		"0001442000000000244100000000",
-		"0000344200000002444000000000",
-		"0000034432101234444300000000",
-		"0000003444444444444430000000",
-		"0000000134444431034443000000",
-		"0000000000111000003444300000",
-		"0000000000000000000344430000",
-		"0000000000000000000034443000",
-		"0000000000000000000003444100",
-		"0000000000000000000000344000",
-		"0000000000000000000000010000",
-		"0000000000000000000000000000",
-		"0000000000000000000000000000",
-	},
-} :: {[string]: {string}}
-
-function Icons.has(name: string): boolean
-	return Icons.Data[name] ~= nil
+for index = 0, 7 do
+	table.insert(gear, {"spoke", 14, 14, index * math.pi / 4, 6, 12.6, 4.4})
 end
 
-function Icons.render(name: string, color: Color3): Frame
-	local rows = Icons.Data[name]
+table.insert(gear, {"cut", {"circle", 14, 14, 4}})
+
+Icons.Shapes = {
+	crosshair = {
+		{"ring", 14, 14, 6.5, 2},
+		{"rect", 13, 1, 2, 6.5},
+		{"rect", 13, 20.5, 2, 6.5},
+		{"rect", 1, 13, 6.5, 2},
+		{"rect", 20.5, 13, 6.5, 2},
+		{"circle", 14, 14, 1.5},
+	},
+
+	eye = {
+		{"lens", 14, 14, 14.06, 5.36, 1.8},
+		{"ring", 14, 14, 3.6, 1.6},
+		{"circle", 14, 14, 1.4},
+	},
+
+	globe = {
+		{"ring", 14, 14, 10.1, 2},
+		{"ellipse", 14, 14, 4.2, 10.1, 1.6},
+		{"rect", 3, 13, 22, 2},
+		{"rect", 3, 7.8, 22, 1.6},
+		{"rect", 3, 18.6, 22, 1.6},
+		{"clip", {"circle", 14, 14, 11.1}},
+	},
+
+	gear = gear,
+
+	user = {
+		{"circle", 14, 9, 5.4},
+		{"circle", 14, 27.25, 11},
+		{"cut", {"rect", 0, 27.25, 28, 2}},
+	},
+
+	sliders = {
+		{"rect", 3, 6, 22, 2},
+		{"rect", 3, 13, 22, 2},
+		{"rect", 3, 20, 22, 2},
+		{"cut", {"circle", 9, 7, 3.4}},
+		{"cut", {"circle", 19, 14, 3.4}},
+		{"cut", {"circle", 12, 21, 3.4}},
+		{"ring", 9, 7, 2.6, 1.6},
+		{"ring", 19, 14, 2.6, 1.6},
+		{"ring", 12, 21, 2.6, 1.6},
+	},
+
+	bolt = {
+		{"poly", {16, 2, 16, 11.2, 22, 11.2, 10.8, 25.8, 12.3, 15.5, 6, 15.5}},
+	},
+
+	list = {
+		{"circle", 5.5, 7, 1.8},
+		{"circle", 5.5, 14, 1.8},
+		{"circle", 5.5, 21, 1.8},
+		{"rect", 10, 5.75, 15, 2.5},
+		{"rect", 10, 12.75, 15, 2.5},
+		{"rect", 10, 19.75, 15, 2.5},
+	},
+
+	shield = {
+		{"path", {14, 3.7, 9.9, 4.9, 5.5, 6.6, 5.5, 13, 6, 15.2, 7, 17.7, 8.4, 20, 10.2, 22, 12, 23.4, 14, 24.4, 16, 23.4, 17.8, 22, 19.6, 20, 21, 17.7, 22, 15.2, 22.5, 13, 22.5, 6.6, 18.1, 4.9}, 3},
+		{"rect", 13, 4, 2, 20},
+	},
+
+	search = {
+		{"ring", 11.5, 11.5, 7.6, 2.3},
+		{"line", 18, 18, 24.2, 24.2, 3},
+	},
+}
+
+local function length(x: number, y: number): number
+	return math.sqrt(x * x + y * y)
+end
+
+local function segment(x: number, y: number, ax: number, ay: number, bx: number, by: number): number
+	local dx, dy = bx - ax, by - ay
+	local t = math.clamp(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy), 0, 1)
+
+	return length(x - ax - dx * t, y - ay - dy * t)
+end
+
+local function box(x: number, y: number, halfWidth: number, halfHeight: number): number
+	local qx = math.abs(x) - halfWidth
+	local qy = math.abs(y) - halfHeight
+
+	return length(math.max(qx, 0), math.max(qy, 0)) + math.min(math.max(qx, qy), 0)
+end
+
+local function outline(points: {number}, x: number, y: number): (number, boolean)
+	local count = #points
+	local nearest = math.huge
+	local inside = false
+	local bx, by = points[count - 1], points[count]
+
+	for index = 1, count, 2 do
+		local ax, ay = points[index], points[index + 1]
+		nearest = math.min(nearest, segment(x, y, ax, ay, bx, by))
+
+		if (ay > y) ~= (by > y) and x < (bx - ax) * (y - ay) / (by - ay) + ax then
+			inside = not inside
+		end
+
+		bx, by = ax, ay
+	end
+
+	return nearest, inside
+end
+
+local Distance = {
+	circle = function(s: {any}, x: number, y: number): number
+		return length(x - s[2], y - s[3]) - s[4]
+	end,
+
+	ring = function(s: {any}, x: number, y: number): number
+		return math.abs(length(x - s[2], y - s[3]) - s[4]) - s[5] / 2
+	end,
+
+	line = function(s: {any}, x: number, y: number): number
+		return segment(x, y, s[2], s[3], s[4], s[5]) - s[6] / 2
+	end,
+
+	rect = function(s: {any}, x: number, y: number): number
+		return box(x - s[2] - s[4] / 2, y - s[3] - s[5] / 2, s[4] / 2, s[5] / 2)
+	end,
+
+	poly = function(s: {any}, x: number, y: number): number
+		local nearest, inside = outline(s[2], x, y)
+		return if inside then -nearest else nearest
+	end,
+
+	path = function(s: {any}, x: number, y: number): number
+		local nearest = outline(s[2], x, y)
+		return nearest - s[3] / 2
+	end,
+
+	lens = function(s: {any}, x: number, y: number): number
+		local edge = math.max(length(x - s[2], y - s[3] - s[5]), length(x - s[2], y - s[3] + s[5])) - s[4]
+		return math.abs(edge + s[6] / 2) - s[6] / 2
+	end,
+
+	ellipse = function(s: {any}, x: number, y: number): number
+		local a, b = s[4], s[5]
+		local dx, dy = x - s[2], y - s[3]
+		local g = length(dx / a, dy / b)
+
+		if g < 1e-6 then
+			return math.min(a, b) - s[6] / 2
+		end
+
+		return math.abs((g - 1) / length(dx / (a * a) / g, dy / (b * b) / g)) - s[6] / 2
+	end,
+
+	spoke = function(s: {any}, x: number, y: number): number
+		local cos, sin = math.cos(s[4]), math.sin(s[4])
+		local dx, dy = x - s[2], y - s[3]
+		return box(dx * cos + dy * sin - (s[5] + s[6]) / 2, dy * cos - dx * sin, (s[6] - s[5]) / 2, s[7] / 2)
+	end,
+}
+
+local function field(shapes: {any}, x: number, y: number): number
+	local result = math.huge
+
+	for _, shape in shapes do
+		local kind = shape[1]
+
+		if kind == "cut" then
+			result = math.max(result, -Distance[shape[2][1]](shape[2], x, y))
+		elseif kind == "clip" then
+			result = math.max(result, Distance[shape[2][1]](shape[2], x, y))
+		else
+			result = math.min(result, Distance[kind](shape, x, y))
+		end
+	end
+
+	return result
+end
+
+local function draw(shapes: {any}, size: number, offsetX: number, offsetY: number): {{number}}
+	local scale = UNITS / size
+	local grid = {}
+
+	for py = 0, size - 1 do
+		local row = table.create(size, 0)
+
+		for px = 0, size - 1 do
+			local distance = field(shapes, (px + 0.5 + offsetX) * scale, (py + 0.5 + offsetY) * scale) / scale
+			row[px + 1] = math.clamp(0.5 - distance, 0, 1)
+		end
+
+		grid[py + 1] = row
+	end
+
+	return grid
+end
+
+local function blur(grid: {{number}}): number
+	local total = 0
+
+	for _, row in grid do
+		for _, alpha in row do
+			total += alpha * (1 - alpha)
+		end
+	end
+
+	return total
+end
+
+local function snap(edges: {number}, size: number): number
+	local best, bestCost = 0, math.huge
+
+	for _, offset in {0, 0.5} do
+		local cost = 0
+
+		for _, edge in edges do
+			local at = edge * size / UNITS - offset
+			cost += math.abs(at - math.round(at))
+		end
+
+		if cost < bestCost - 1e-6 then
+			best, bestCost = offset, cost
+		end
+	end
+
+	return best
+end
+
+local rasters = {}
+
+function Icons.has(name: string): boolean
+	return Icons.Shapes[name] ~= nil
+end
+
+function Icons.raster(name: string, size: number): {{number}}
+	local key = `{name}-{size}`
+	if rasters[key] then
+		return rasters[key]
+	end
+
+	local shapes = Icons.Shapes[name]
+	local grid = draw(shapes, size, 0, 0)
+	local xs, ys = {}, {}
+
+	for _, shape in shapes do
+		if shape[1] == "rect" then
+			table.insert(xs, shape[2])
+			table.insert(xs, shape[2] + shape[4])
+			table.insert(ys, shape[3])
+			table.insert(ys, shape[3] + shape[5])
+		end
+	end
+
+	local offsetX, offsetY = snap(xs, size), snap(ys, size)
+	if offsetX ~= 0 or offsetY ~= 0 then
+		local shifted = draw(shapes, size, offsetX, offsetY)
+		if blur(shifted) < blur(grid) then
+			grid = shifted
+		end
+	end
+
+	rasters[key] = grid
+
+	return grid
+end
+
+function Icons.render(name: string, color: Color3, size: number?): Frame
+	local pixels = size or UNITS
+	local grid = Icons.raster(name, pixels)
 	local holder: Frame = Util.create("Frame", {
 		Name = name,
-		Size = UDim2.fromOffset(Icons.Size, Icons.Size),
+		Size = UDim2.fromOffset(pixels, pixels),
 		BackgroundTransparency = 1,
 	})
-	for y, row in rows do
+
+	for y, row in grid do
 		local x = 1
-		while x <= #row do
-			local level = string.byte(row, x) - 48
+
+		while x <= pixels do
+			local level = math.round(row[x] * LEVELS)
 			local runEnd = x
 
-			while runEnd < #row and string.byte(row, runEnd + 1) - 48 == level do
+			while runEnd < pixels and math.round(row[runEnd + 1] * LEVELS) == level do
 				runEnd += 1
 			end
 
@@ -8830,7 +8137,7 @@ function Icons.render(name: string, color: Color3): Frame
 					Position = UDim2.fromOffset(x - 1, y - 1),
 					Size = UDim2.fromOffset(runEnd - x + 1, 1),
 					BackgroundColor3 = color,
-					BackgroundTransparency = 1 - level / MAX_LEVEL,
+					BackgroundTransparency = 1 - level / LEVELS,
 					Parent = holder,
 				})
 			end
@@ -8850,82 +8157,107 @@ function Icons.setColor(holder: Frame, color: Color3)
 	end
 end
 
-local function png(name: string): string
-	local data = Icons.Data[name]
+local function png(name: string, size: number): string
 	local rows = {}
 
-	for y = 1, Icons.Size do
-		local source = data[y] or ""
-		local row = {}
+	for _, line in Icons.raster(name, size) do
+		local row = table.create(size)
 
-		for x = 1, Icons.Size do
-			local level = math.clamp((string.byte(source, x) or 48) - 48, 0, MAX_LEVEL)
-			table.insert(row, string.char(255, 255, 255, math.round(level / MAX_LEVEL * 255)))
+		for x, alpha in line do
+			row[x] = string.char(255, 255, 255, math.round(alpha * 255))
 		end
 
 		table.insert(rows, table.concat(row))
 	end
 
-	return Texture.encode(Icons.Size, Icons.Size, rows)
+	return Texture.encode(size, size, rows)
 end
 
-function Icons.image(library: any, name: string): string?
+function Icons.image(library: any, name: string, size: number): string?
 	local cache = library._icons
-	if cache[name] == nil then
-		local ok, asset = pcall(Texture.asset, library, `icon-{name}.png`, function()
-			return png(name)
+	local key = `{name}-{size}`
+
+	if cache[key] == nil then
+		local ok, asset = pcall(Texture.asset, library, `icon-{key}.png`, function()
+			return png(name, size)
 		end)
 
-		cache[name] = if ok and asset then asset else false
+		cache[key] = if ok and asset then asset else false
 	end
 
-	return cache[name] or nil
+	return cache[key] or nil
 end
 
 function Icons.create(library: any, name: string, color: Color3): {[string]: any}
-	local asset = Icons.image(library, name)
-
-	if asset then
-		local image = Util.create("ImageLabel", {
-			Name = name,
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.fromScale(0.5, 0.5),
-			Size = UDim2.fromOffset(Icons.Size, Icons.Size),
-			BackgroundTransparency = 1,
-			Image = asset,
-			ImageColor3 = color,
-		})
-
-		return {
-			Object = image,
-
-			SetColor = function(value: Color3)
-				image.ImageColor3 = value
-			end,
-
-			SetSize = function(pixels: number)
-				image.Size = UDim2.fromOffset(pixels, pixels)
-			end,
-		}
-	end
-
-	local holder = Icons.render(name, color)
-	holder.AnchorPoint = Vector2.new(0.5, 0.5)
-	holder.Position = UDim2.fromScale(0.5, 0.5)
-
-	local scale = Util.create("UIScale", {
-		Parent = holder
+	local holder = Util.create("Frame", {
+		Name = name,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(UNITS, UNITS),
+		BackgroundTransparency = 1,
 	})
+
+	local current = color
+	local view: GuiObject? = nil
+	local shown = 0
+	local version = 0
+
+	local function build(size: number)
+		shown = size
+
+		if view then
+			view:Destroy()
+		end
+
+		local asset = Icons.image(library, name, size)
+		if asset then
+			view = Util.create("ImageLabel", {
+				Size = UDim2.fromScale(1, 1),
+				BackgroundTransparency = 1,
+				Image = asset,
+				ImageColor3 = current,
+				Parent = holder,
+			})
+		else
+			local frames = Icons.render(name, current, size)
+			frames.Parent = holder
+			view = frames
+		end
+	end
 
 	return {
 		Object = holder,
 
 		SetColor = function(value: Color3)
-			Icons.setColor(holder, value)
+			current = value
+
+			if view and view:IsA("ImageLabel") then
+				view.ImageColor3 = value
+			elseif view then
+				Icons.setColor(view :: Frame, value)
+			end
 		end,
 
 		SetSize = function(pixels: number)
-			scale.Scale = pixels / Icons.Size
+			local size = math.max(math.round(pixels), 1)
+			holder.Size = UDim2.fromOffset(size, size)
+			version += 1
+
+			if size == shown then
+				return
+			end
+
+			if shown == 0 then
+				build(size)
+				return
+			end
+
+			local mine = version
+			task.delay(SETTLE_TIME, function()
+				if mine == version and holder.Parent then
+					build(size)
+				end
+			end)
 		end,
 	}
 end
@@ -9772,7 +9104,7 @@ local SCROLL_INSET = 10
 local COLUMN_TOP = 20 - SCROLL_INSET
 local COLUMN_BOTTOM = 16 - SCROLL_INSET
 local GAP = 18
-local MIN_BOX = 90
+local MIN_BOX = 140
 local ICON_RATIO = 0.45
 local MIN_ICON = 20
 local MAX_ICON = 42
@@ -11471,10 +10803,6 @@ function Trove:Spawn(fn, ...)
 	return self:Add(task.spawn(fn, ...))
 end
 
-function Trove:Delay(seconds, fn, ...)
-	return self:Add(task.delay(seconds, fn, ...))
-end
-
 function Trove:Extend()
 	return self:Add(Trove.new())
 end
@@ -11514,20 +10842,6 @@ function Trove:Remove(item, keep)
 		end
 	end
 	return false
-end
-
-function Trove:AttachToInstance(instance)
-	return self:Add(instance.Destroying:Connect(function()
-		self:Clean()
-	end))
-end
-
-function Trove:Count()
-	local count = #self._tasks
-	for _ in pairs(self._keyed) do
-		count += 1
-	end
-	return count
 end
 
 function Trove:Clean()
@@ -11819,10 +11133,6 @@ __modules["Util/Clipboard"] = function()
 local Clipboard = {}
 
 local setter = setclipboard or toclipboard
-
-function Clipboard.isSupported()
-	return setter ~= nil
-end
 
 function Clipboard.copy(text)
 	if not setter then
@@ -12144,7 +11454,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "30d7b27"
+	Id = "bb5f678"
 }
 end
 

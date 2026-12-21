@@ -14,11 +14,13 @@ local WIDTH_RATIO = 0.55
 local SAMPLES = {
 	Players = {
 		name = "Player",
-		info = "35m  Katana"
+		info = "35m  Katana",
+		limbs = "Limbs 3.4"
 	},
 	NPCs = {
 		name = "Bandit",
-		info = "35m  Water"
+		info = "35m  Water",
+		limbs = "Limbs 1.2"
 	}
 }
 
@@ -213,6 +215,9 @@ function Preview.build(Box, trove)
 		end
 		if #info > 0 then
 			table.insert(stack, { kind = "text", text = table.concat(info, "  "), color = Color3.new(1, 1, 1) })
+		end
+		if opts.limbs then
+			table.insert(stack, { kind = "text", text = sample.limbs, color = Color3.new(1, 1, 1) })
 		end
 		if opts.health then
 			table.insert(stack, { kind = "bar", height = 3, fraction = HEALTH, color = Esp.healthColor(HEALTH) })

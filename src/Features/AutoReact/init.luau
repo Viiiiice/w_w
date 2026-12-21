@@ -1,20 +1,16 @@
-local Config = require("Config")
 local Logger = require("Features/AnimationLogger/Logger")
 local LazyDropdown = require("Util/LazyDropdown")
 local ConfirmButton = require("Util/ConfirmButton")
 local PreviewWindow = require("Features/AnimationLogger/PreviewWindow")
 local Reactions = require("Features/AutoReact/Reactions")
 local Engine = require("Features/AutoReact/Engine")
-local Hitboxes = require("Features/AutoReact/Hitboxes")
 local HitboxView = require("Features/AutoReact/HitboxView")
 local GameMoves = require("Features/AutoReact/GameMoves")
-local CombatEvents = require("Features/AutoReact/CombatEvents")
-local Clipboard = require("Util/Clipboard")
 
 local AutoReact = {
 	Title = "Auto react",
 	Icon = "bolt",
-	IgnoreOptions = { "ReactSaved", "ReactEventLog" },
+	IgnoreOptions = { "ReactSaved" },
 }
 
 local function labelFor(id)
@@ -30,7 +26,6 @@ function AutoReact.build(Tab, ctx)
 		labelToId = {},
 		selectedId = nil,
 		summaryDirty = true,
-		eventsDirty = true,
 		notifyLearn = true,
 	}
 
@@ -165,7 +160,6 @@ function AutoReact.build(Tab, ctx)
 
 	local hitboxInfo = Boxes:AddLabel({ Text = "0 moves with a hitbox" })
 	local gameInfo = Boxes:AddLabel({ Text = "Game moves: loading" })
-	local hookMode = "Auto"
 
 	Boxes:AddToggle({
 		Text = "Use hitboxes for range",
@@ -199,32 +193,6 @@ function AutoReact.build(Tab, ctx)
 		Step = 5,
 		Callback = function(value)
 			GameMoves.setForward(value / 100)
-		end,
-	})
-
-	Boxes:AddToggle({
-		Text = "Record my hitboxes",
-		Flag = "ReactRecordHitboxes",
-		Default = false,
-		Callback = function(value)
-			if value and not Hitboxes.install(hookMode) then
-				notify("Hitboxes", "Couldn't hook the hitbox function in this game. Make them in the preview window instead.")
-			end
-			Hitboxes.enabled = value
-		end,
-	})
-
-	Boxes:AddDropdown({
-		Text = "Record hook",
-		Flag = "ReactHitboxHook",
-		Options = { "Auto", "Namecall" },
-		Default = "Auto",
-		Callback = function(value)
-			hookMode = value or "Auto"
-			if Hitboxes.mode() then
-				Hitboxes.uninstall()
-				Hitboxes.install(hookMode)
-			end
 		end,
 	})
 
@@ -285,90 +253,6 @@ function AutoReact.build(Tab, ctx)
 			HitboxView.colors.outside = color
 		end,
 	})
-
-	local Events = Tab:AddGroupbox({ Name = "Combat events", Side = "Left" })
-	local events = CombatEvents.settings
-	local eventStatus = Events:AddLabel({ Text = "Off" })
-	local eventRows = {}
-	for i = 1, 6 do
-		eventRows[i] = Events:AddLabel({ Text = "" })
-	end
-
-	Events:AddToggle({
-		Text = "Log combat events",
-		Flag = "ReactEventLog",
-		Default = false,
-		Callback = function(value)
-			events.logging = value
-			if value and not CombatEvents.ensure() then
-				notify("Combat events", "Couldn't find " .. Config.AutoReact.EffectRemote .. " in this game.")
-			end
-			state.eventsDirty = true
-		end,
-	})
-
-	Events:AddToggle({
-		Text = "Only combat events",
-		Flag = "ReactEventCombatOnly",
-		Default = events.combatOnly,
-		Callback = function(value)
-			events.combatOnly = value
-		end,
-	})
-
-	Events:AddToggle({
-		Text = "Include animations",
-		Flag = "ReactEventAnims",
-		Default = events.animations,
-		Callback = function(value)
-			events.animations = value
-		end,
-	})
-
-	Events:AddSlider({
-		Text = "Log range",
-		Flag = "ReactEventRange",
-		Suffix = " studs",
-		Default = events.range,
-		Min = 10,
-		Max = 500,
-		Step = 5,
-		Callback = function(value)
-			events.range = value
-		end,
-	})
-
-	local function eventHeader()
-		return string.format(
-			"w_w combat events | game %d | ping %d ms | %s",
-			game.GameId ~= 0 and game.GameId or game.PlaceId,
-			math.floor(Engine.ping() * 1000 + 0.5),
-			os.date("%Y-%m-%d %H:%M:%S")
-		)
-	end
-
-	Events:AddButton({
-		Text = "Copy log",
-		Callback = function()
-			if #CombatEvents.lines == 0 then
-				notify("Combat events", "Nothing logged yet.")
-			elseif Clipboard.copy(CombatEvents.text(eventHeader())) then
-				notify("Combat events", string.format("Copied %d lines.", #CombatEvents.lines))
-			else
-				notify("Combat events", "This executor can't copy to the clipboard. Use Save to file.")
-			end
-		end,
-	})
-
-	Events:AddButton({
-		Text = "Save to file",
-		Callback = function()
-			local file = CombatEvents.save(eventHeader())
-			notify("Combat events", file and ("Saved to " .. file) or "Couldn't save the log.")
-		end,
-	})
-
-	ConfirmButton(Events, "Clear log", CombatEvents.clear)
 
 	local Keys = Tab:AddGroupbox({ Name = "Keys", Side = "Right" })
 
@@ -556,46 +440,15 @@ function AutoReact.build(Tab, ctx)
 			list.markDirty()
 		end
 	end)
-	trove:Connect(CombatEvents.Logged, function()
-		state.eventsDirty = true
-	end)
-	trove:Connect(Engine.Fired, function(action)
-		CombatEvents.note("pressed " .. action)
-	end)
-
-	trove:Connect(Engine.Learned, function(id, r, source)
+	trove:Connect(Engine.Learned, function(id, r)
 		if state.notifyLearn and r then
-			notify(source == "hitbox" and "Hitbox recorded" or "Learned", labelFor(id))
+			notify("Learned", labelFor(id))
 		end
 	end)
-
-	local function refreshEvents()
-		state.eventsDirty = false
-		local short = CombatEvents.short
-		local status
-		if not events.logging then
-			status = "Off"
-		elseif not CombatEvents.connected then
-			status = "Effect remote not found"
-		else
-			status = string.format("Logging, %d lines", #CombatEvents.lines)
-		end
-		eventStatus:Set(status)
-		for i, row in ipairs(eventRows) do
-			local line = short[#short - #eventRows + i] or ""
-			if #line > 44 then
-				line = string.sub(line, 1, 42) .. ".."
-			end
-			row:Set(line)
-		end
-	end
 
 	local lastPing
 	trove:Spawn(function()
 		while true do
-			if state.eventsDirty then
-				pcall(refreshEvents)
-			end
 			if state.summaryDirty then
 				state.summaryDirty = false
 				pcall(function()
@@ -624,7 +477,6 @@ function AutoReact.build(Tab, ctx)
 	end)
 
 	Engine.start(trove)
-	CombatEvents.start(trove)
 
 	if GameMoves.count > 0 then
 		gameInfo:Set(string.format("Game moves: %d (%d anims)", GameMoves.count, GameMoves.animations))

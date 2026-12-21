@@ -3,7 +3,6 @@ local Config = require("Config")
 local Signal = require("Packages/Signal")
 local Tracker = require("Features/AnimationLogger/Tracker")
 local Reactions = require("Features/AutoReact/Reactions")
-local Hitboxes = require("Features/AutoReact/Hitboxes")
 local HitboxView = require("Features/AutoReact/HitboxView")
 local GameMoves = require("Features/AutoReact/GameMoves")
 
@@ -34,7 +33,6 @@ local Engine = {
 		facingAngle = 70,
 		keys = table.clone(Config.AutoReact.Keys),
 	},
-	Fired = Signal.new(),
 	Learned = Signal.new(),
 }
 
@@ -120,7 +118,6 @@ function Engine.send(action)
 	pcall(press, code)
 	task.delay(0.03, pcall, release, code)
 
-	Engine.Fired:Fire(action)
 	return true
 end
 
@@ -447,18 +444,6 @@ end
 function Engine.start(trove)
 	Reactions.load()
 	GameMoves.load()
-
-	Hitboxes.start(trove)
-	trove:Connect(Hitboxes.Recorded, function(id, t, size, offset)
-		HitboxView.show(LocalPlayer.Character, {
-			size = { size.X, size.Y, size.Z },
-			offset = { offset.X, offset.Y, offset.Z },
-		}, 0.35, 0, true)
-		local r, isNew = Reactions.addHit(id, t, size, offset, Engine.settings.learnAction)
-		if isNew then
-			Engine.Learned:Fire(id, r, "hitbox")
-		end
-	end)
 
 	watchTrove = trove:Extend()
 	trove:Connect(Tracker.Played, onPlayed)

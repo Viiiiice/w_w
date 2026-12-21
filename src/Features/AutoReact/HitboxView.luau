@@ -12,8 +12,7 @@ local HitboxView = {
 	transparency = 0.3,
 	colors = {
 		inside = Color3.fromRGB(255, 70, 70),
-		outside = Color3.fromRGB(110, 180, 255),
-		mine = Color3.fromRGB(80, 220, 120)
+		outside = Color3.fromRGB(110, 180, 255)
 	}
 }
 
@@ -74,10 +73,6 @@ local function status(entry, now)
 	end
 
 	local track = entry.track
-	if not track then
-		return "show"
-	end
-
 	if not track.IsPlaying then
 		return "done"
 	end
@@ -110,11 +105,8 @@ local function step()
 			local cf = Reactions.hitCFrame(root, entry.hit)
 			box.CFrame = cf
 
-			local color = entry.color
-			if not color then
-				local inside = mine and Reactions.inside(cf, entry.hit, mine.Position, entry.padding)
-				color = inside and colors.inside or colors.outside
-			end
+			local inside = mine and Reactions.inside(cf, entry.hit, mine.Position, entry.padding)
+			local color = inside and colors.inside or colors.outside
 			if box.Color ~= color then
 				box.Color = color
 			end
@@ -155,21 +147,6 @@ function HitboxView.follow(model, track, r, padding, elapsed)
 			padding = padding or 0
 		})
 	end
-end
-
-function HitboxView.show(model, hit, duration, padding, mine)
-	if not HitboxView.enabled then
-		return
-	end
-
-	add({
-		model = model,
-		hit = hit,
-		expires = os.clock() + duration,
-		padding = padding or 0,
-		color = mine and HitboxView.colors.mine or nil
-	})
-	step()
 end
 
 function HitboxView.setTransparency(value)

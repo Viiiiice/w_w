@@ -70,10 +70,6 @@ function Trove:Spawn(fn, ...)
 	return self:Add(task.spawn(fn, ...))
 end
 
-function Trove:Delay(seconds, fn, ...)
-	return self:Add(task.delay(seconds, fn, ...))
-end
-
 function Trove:Extend()
 	return self:Add(Trove.new())
 end
@@ -113,20 +109,6 @@ function Trove:Remove(item, keep)
 		end
 	end
 	return false
-end
-
-function Trove:AttachToInstance(instance)
-	return self:Add(instance.Destroying:Connect(function()
-		self:Clean()
-	end))
-end
-
-function Trove:Count()
-	local count = #self._tasks
-	for _ in pairs(self._keyed) do
-		count += 1
-	end
-	return count
 end
 
 function Trove:Clean()

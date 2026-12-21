@@ -1,5 +1,15 @@
 return {
 	{
+		Version = "2.2.1",
+		Date = "2026-12-20",
+		Changes = {
+			"ESP: limb break option shows each player's limb break meter",
+			"Tab icons are drawn at their real size again, so they stay sharp",
+			"Taller default window and groupboxes squeeze less, so Auto react boxes start bigger",
+			"Removed the Combat events log and hitbox recording (game move data covers hitboxes)"
+		}
+	},
+	{
 		Version = "2.2.0",
 		Date = "2026-12-20",
 		Changes = {

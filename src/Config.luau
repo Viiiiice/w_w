@@ -1,7 +1,7 @@
 return {
 	Title = "w_w",
 	ToggleKey = Enum.KeyCode.RightControl,
-	WindowSize = Vector2.new(720, 600),
+	WindowSize = Vector2.new(720, 680),
 
 	RootFolder = "w_w",
 	ConfigFolder = "w_w/v2/configs",
@@ -27,9 +27,6 @@ return {
 		LearnWindow = 1.5,
 		Cooldown = 0.08,
 		MaxSamples = 8,
-		HitboxModule = "ReplicatedStorage.Shared.Utils.HitboxUtils",
-		EffectRemote = "ReplicatedStorage.Network.Effect",
-		EventFolder = "w_w/events",
 		HitboxPadding = 2,
 		HitboxViewRange = 250,
 		GameHitboxForward = 0.5,
