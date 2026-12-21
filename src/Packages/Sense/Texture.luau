@@ -67,31 +67,28 @@ local function chunk(kind: string, data: string): string
 	return string.pack(">I4", #data) .. kind .. data .. string.pack(">I4", crc32(kind .. data))
 end
 
-local function png(): string
-	local list = shades()
-	local rows = {}
+function Texture.encode(width: number, height: number, rows: {string}): string
+	local raw = "\0" .. table.concat(rows, "\0")
+	local blocks = {}
+	local position = 1
 
-	for y = 0, SIZE - 1 do
-		local row = {"\0"}
+	repeat
+		local piece = string.sub(raw, position, position + 65534)
+		position += #piece
 
-		for x = 1, SIZE do
-			local r, g, b = channels(list[y * SIZE + x])
-			table.insert(row, string.char(r, g, b, 255))
-		end
+		local final = if position > #raw then "\1" else "\0"
+		table.insert(blocks, final .. string.pack("<I2<I2", #piece, bit32.bxor(#piece, 0xFFFF)) .. piece)
+	until position > #raw
 
-		table.insert(rows, table.concat(row))
-	end
-
-	local raw = table.concat(rows)
-	local zlib = "\120\1\1" .. string.pack("<I2<I2", #raw, bit32.bxor(#raw, 0xFFFF)) .. raw .. string.pack(">I4", adler32(raw))
+	local zlib = "\120\1" .. table.concat(blocks) .. string.pack(">I4", adler32(raw))
 
 	return "\137PNG\r\n\26\n"
-		.. chunk("IHDR", string.pack(">I4>I4", SIZE, SIZE) .. "\8\6\0\0\0")
+		.. chunk("IHDR", string.pack(">I4>I4", width, height) .. "\8\6\0\0\0")
 		.. chunk("IDAT", zlib)
 		.. chunk("IEND", "")
 end
 
-local function fromFile(library: any): string?
+function Texture.asset(library: any, file: string, data: () -> string): string?
 	if not (writefile and getcustomasset) then
 		return nil
 	end
@@ -101,10 +98,28 @@ local function fromFile(library: any): string?
 		makefolder(folder)
 	end
 
-	local path = folder .. "/" .. FILE
-	writefile(path, png())
+	local path = folder .. "/" .. file
+	writefile(path, data())
 
 	return getcustomasset(path)
+end
+
+local function png(): string
+	local list = shades()
+	local rows = {}
+
+	for y = 0, SIZE - 1 do
+		local row = {}
+
+		for x = 1, SIZE do
+			local r, g, b = channels(list[y * SIZE + x])
+			table.insert(row, string.char(r, g, b, 255))
+		end
+
+		table.insert(rows, table.concat(row))
+	end
+
+	return Texture.encode(SIZE, SIZE, rows)
 end
 
 local function fromEditable(library: any): Content
@@ -131,7 +146,7 @@ local function fromEditable(library: any): Content
 end
 
 local function load(library: any): {[string]: any} | false
-	local ok, asset = pcall(fromFile, library)
+	local ok, asset = pcall(Texture.asset, library, FILE, png)
 	if ok and asset then
 		return {
 			Image = asset

@@ -104,8 +104,8 @@ function Util.padding(parent: Instance, top: number, right: number, bottom: numb
 	})
 end
 
--- A tiny 5x3 downward arrow built from frames, so it stays pixel-crisp.
-function Util.arrow(parent: Instance, color: Color3): Frame
+-- A tiny 5x3 arrow built from frames, so it stays pixel-crisp. Points down unless `up` is true.
+function Util.arrow(parent: Instance, color: Color3, up: boolean?): Frame
 	local holder = Util.create("Frame", {
 		Size = UDim2.fromOffset(5, 3),
 		BackgroundTransparency = 1,
@@ -114,7 +114,7 @@ function Util.arrow(parent: Instance, color: Color3): Frame
 
 	for row = 0, 2 do
 		Util.create("Frame", {
-			Position = UDim2.fromOffset(row, row),
+			Position = UDim2.fromOffset(row, if up then 2 - row else row),
 			Size = UDim2.fromOffset(5 - row * 2, 1),
 			BackgroundColor3 = color,
 			Parent = holder,

@@ -58,12 +58,16 @@ end
 -- A full-width row in the groupbox body, placed after everything added so far.
 function Base.row(groupbox: any, height: number): Frame
 	groupbox._order += 1
-	return Util.create("Frame", {
+
+	local row = Util.create("Frame", {
 		Size = UDim2.new(1, 0, 0, height),
 		BackgroundTransparency = 1,
 		LayoutOrder = groupbox._order,
 		Parent = groupbox.Body,
 	})
+	groupbox._lastRow = row
+
+	return row
 end
 
 return Base

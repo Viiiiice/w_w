@@ -1,9 +1,126 @@
 local Esp = require("Features/Visuals/Esp")
+local Draw = require("Features/Visuals/Draw")
+local Preview = require("Features/Visuals/Preview")
 
 local Visuals = {
 	Title = "Visuals",
 	Icon = "user",
 }
+
+local function refresh()
+	Esp.refresh()
+	Draw.refresh()
+	Preview.update()
+end
+
+local function groupBox(Tab, side, title, prefix, colorFlag, opts)
+	local Box = Tab:AddGroupbox({
+		Name = title,
+		Side = side
+	})
+
+	Box:AddToggle({
+		Text = "Show " .. title,
+		Flag = prefix,
+		Default = opts.enabled,
+		Callback = function(value)
+			opts.enabled = value
+			refresh()
+		end,
+	}):AddColorPicker({
+		Flag = colorFlag,
+		Default = opts.color,
+		Callback = function(color)
+			opts.color = color
+			refresh()
+		end,
+	})
+
+	Box:AddDivider()
+
+	for _, def in {
+		{ "Names", "Names", "names" },
+		{ "Distance", "Distance", "distance" },
+		{ "Weapon / breathing", "Weapon", "weapon" },
+		{ "Health bar", "Health", "health" },
+		{ "Posture bar", "Posture", "posture" },
+		{ "Outline", "Chams", "chams" },
+	} do
+		Box:AddToggle({
+			Text = def[1],
+			Flag = prefix .. def[2],
+			Default = opts[def[3]],
+			Callback = function(value)
+				opts[def[3]] = value
+				refresh()
+			end,
+		})
+	end
+
+	if not Draw.available then
+		Box:AddLabel({
+			Text = "Boxes and tracers need Volt's DrawingImmediate.",
+			Wrap = true
+		})
+
+		return Box
+	end
+
+	Box:AddDivider()
+
+	Box:AddToggle({
+		Text = "Boxes",
+		Flag = prefix .. "Boxes",
+		Default = opts.boxes,
+		Callback = function(value)
+			opts.boxes = value
+			refresh()
+		end,
+	})
+
+	Box:AddDropdown({
+		Text = "Box style",
+		Flag = prefix .. "BoxStyle",
+		Options = { "Full", "Corners" },
+		Default = opts.boxStyle,
+		Callback = function(value)
+			opts.boxStyle = value or "Full"
+			refresh()
+		end,
+	})
+
+	Box:AddToggle({
+		Text = "Box fill",
+		Flag = prefix .. "BoxFill",
+		Default = opts.boxFill,
+		Callback = function(value)
+			opts.boxFill = value
+			refresh()
+		end,
+	})
+
+	Box:AddToggle({
+		Text = "Health bar on box",
+		Flag = prefix .. "BoxHealth",
+		Default = opts.boxHealth,
+		Callback = function(value)
+			opts.boxHealth = value
+			refresh()
+		end,
+	})
+
+	Box:AddToggle({
+		Text = "Tracers",
+		Flag = prefix .. "Tracers",
+		Default = opts.tracers,
+		Callback = function(value)
+			opts.tracers = value
+			refresh()
+		end,
+	})
+
+	return Box
+end
 
 function Visuals.build(Tab, ctx)
 	local settings = Esp.settings
@@ -20,61 +137,12 @@ function Visuals.build(Tab, ctx)
 		Default = false,
 		Callback = function(value)
 			Esp.setEnabled(value)
+			Draw.refresh()
+			Preview.update()
 		end,
 	}):AddKeybind({
 		Flag = "VisualsEspKey",
 		Mode = "Toggle"
-	})
-
-	Main:AddToggle({
-		Text = "Players",
-		Flag = "VisualsPlayers",
-		Default = settings.players,
-		Callback = function(value)
-			settings.players = value
-			Esp.refresh()
-		end,
-	}):AddColorPicker({
-		Flag = "VisualsPlayerColor",
-		Default = colors.player,
-		Callback = function(color)
-			colors.player = color
-			Esp.refresh()
-		end,
-	})
-
-	Main:AddToggle({
-		Text = "NPCs",
-		Flag = "VisualsNpcs",
-		Default = settings.npcs,
-		Callback = function(value)
-			settings.npcs = value
-			Esp.refresh()
-		end,
-	}):AddColorPicker({
-		Flag = "VisualsNpcColor",
-		Default = colors.npc,
-		Callback = function(color)
-			colors.npc = color
-			Esp.refresh()
-		end,
-	})
-
-	Main:AddToggle({
-		Text = "Demons in their own color",
-		Flag = "VisualsDemonColor",
-		Default = settings.demonColor,
-		Callback = function(value)
-			settings.demonColor = value
-			Esp.refresh()
-		end,
-	}):AddColorPicker({
-		Flag = "VisualsDemonColorPick",
-		Default = colors.demon,
-		Callback = function(color)
-			colors.demon = color
-			Esp.refresh()
-		end,
 	})
 
 	Main:AddSlider({
@@ -87,66 +155,11 @@ function Visuals.build(Tab, ctx)
 		Step = 50,
 		Callback = function(value)
 			settings.range = value
-			Esp.refresh()
+			refresh()
 		end,
 	})
 
-	local Info = Tab:AddGroupbox({
-		Name = "Info",
-		Side = "Right"
-	})
-
-	for _, def in {
-		{ "Names", "VisualsNames", "names" },
-		{ "Distance", "VisualsDistance", "distance" },
-		{ "Weapon / breathing", "VisualsWeapon", "weapon" },
-	} do
-		Info:AddToggle({
-			Text = def[1],
-			Flag = def[2],
-			Default = settings[def[3]],
-			Callback = function(value)
-				settings[def[3]] = value
-				Esp.refresh()
-			end,
-		})
-	end
-
-	Info:AddToggle({
-		Text = "Health bar",
-		Flag = "VisualsHealth",
-		Default = settings.health,
-		Callback = function(value)
-			settings.health = value
-			Esp.refresh()
-		end,
-	}):AddColorPicker({
-		Flag = "VisualsHealthColor",
-		Default = colors.health,
-		Callback = function(color)
-			colors.health = color
-			Esp.refresh()
-		end,
-	})
-
-	Info:AddToggle({
-		Text = "Posture bar",
-		Flag = "VisualsPosture",
-		Default = settings.posture,
-		Callback = function(value)
-			settings.posture = value
-			Esp.refresh()
-		end,
-	}):AddColorPicker({
-		Flag = "VisualsPostureColor",
-		Default = colors.posture,
-		Callback = function(color)
-			colors.posture = color
-			Esp.refresh()
-		end,
-	})
-
-	Info:AddSlider({
+	Main:AddSlider({
 		Text = "Text size",
 		Flag = "VisualsTextSize",
 		Default = settings.textSize,
@@ -155,26 +168,65 @@ function Visuals.build(Tab, ctx)
 		Step = 1,
 		Callback = function(value)
 			settings.textSize = value
-			Esp.refresh()
+			refresh()
 		end,
 	})
 
-	local Outline = Tab:AddGroupbox({
-		Name = "Outline",
-		Side = "Right"
-	})
-
-	Outline:AddToggle({
-		Text = "Outline characters",
-		Flag = "VisualsChams",
-		Default = settings.chams,
+	Main:AddToggle({
+		Text = "Demons in their own color",
+		Flag = "VisualsDemonColor",
+		Default = settings.demonColor,
 		Callback = function(value)
-			settings.chams = value
-			Esp.refresh()
+			settings.demonColor = value
+			refresh()
+		end,
+	}):AddColorPicker({
+		Flag = "VisualsDemonColorPick",
+		Default = colors.demon,
+		Callback = function(color)
+			colors.demon = color
+			refresh()
 		end,
 	})
 
-	Outline:AddSlider({
+	Main:AddLabel({
+		Text = "Health color"
+	}):AddColorPicker({
+		Flag = "VisualsHealthColor",
+		Default = colors.health,
+		Callback = function(color)
+			colors.health = color
+			refresh()
+		end,
+	})
+
+	Main:AddLabel({
+		Text = "Posture color"
+	}):AddColorPicker({
+		Flag = "VisualsPostureColor",
+		Default = colors.posture,
+		Callback = function(color)
+			colors.posture = color
+			refresh()
+		end,
+	})
+
+	if Draw.available then
+		Main:AddDropdown({
+			Text = "Tracers from",
+			Flag = "VisualsTracerFrom",
+			Options = { "Bottom", "Center", "Mouse" },
+			Default = settings.tracerFrom,
+			Callback = function(value)
+				settings.tracerFrom = value or "Bottom"
+				refresh()
+			end,
+		})
+	end
+
+	Main:AddDivider()
+
+	Main:AddSlider({
 		Text = "Max outlines",
 		Flag = "VisualsMaxOutlines",
 		Default = settings.maxChams,
@@ -183,12 +235,12 @@ function Visuals.build(Tab, ctx)
 		Step = 1,
 		Callback = function(value)
 			settings.maxChams = value
-			Esp.refresh()
+			refresh()
 		end,
 	})
 
-	Outline:AddSlider({
-		Text = "Fill transparency",
+	Main:AddSlider({
+		Text = "Outline fill",
 		Flag = "VisualsFill",
 		Suffix = "%",
 		Default = math.floor(settings.fill * 100 + 0.5),
@@ -197,15 +249,26 @@ function Visuals.build(Tab, ctx)
 		Step = 5,
 		Callback = function(value)
 			settings.fill = value / 100
-			Esp.refresh()
+			refresh()
 		end,
 	})
 
-	Outline:AddLabel({
-		Text = "Roblox draws at most 31 outlines."
+	Main:AddLabel({
+		Text = "Roblox draws at most 31 outlines.",
+		Wrap = true
 	})
 
+	local Look = Tab:AddGroupbox({
+		Name = "Preview",
+		Side = "Right"
+	})
+	Preview.build(Look, ctx.trove)
+
+	groupBox(Tab, "Left", "Players", "VisualsPlayers", "VisualsPlayerColor", settings.players)
+	groupBox(Tab, "Right", "NPCs", "VisualsNpcs", "VisualsNpcColor", settings.npcs)
+
 	Esp.start(ctx.trove)
+	Draw.start(ctx.trove, ctx.Window)
 end
 
 return Visuals

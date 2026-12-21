@@ -64,6 +64,8 @@ local Library = {
 	_popup = nil :: Popup?,
 	_watermark = nil :: any,
 	_texture = nil :: any,
+	_icons = {} :: {[string]: any},
+	_search = {} :: {any},
 	_trove = Trove.new(),
 }
 
@@ -307,6 +309,8 @@ function Library:Unload()
 	table.clear(self.Elements)
 
 	table.clear(self._external)
+	table.clear(self._icons)
+	table.clear(self._search)
 
 	self._popup = nil
 	self._watermark = nil

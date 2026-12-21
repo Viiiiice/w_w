@@ -7,6 +7,7 @@ export type WindowOptions = {
 	Size: Vector2?,
 	Position: UDim2?,
 	ToggleKey: Enum.KeyCode?,
+	Search: boolean?,
 }
 
 export type TabOptions = {

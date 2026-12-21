@@ -1,4 +1,4 @@
--- w_w v2 build 0446d8f, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 30d7b27, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -22,6 +22,18 @@ end
 
 __modules["Changelog"] = function()
 return {
+	{
+		Version = "2.2.0",
+		Date = "2026-12-20",
+		Changes = {
+			"ESP boxes (full or corners), box fill, box health bar and tracers",
+			"Players and NPCs have separate ESP settings and show toggles",
+			"ESP preview of how a player or NPC will look",
+			"Search under the tabs: jumps to a setting and flashes it",
+			"Tabs fill the column, icons scale with the tab count",
+			"Gamesense scrollbars inside groupboxes with clickable arrows"
+		}
+	},
 	{
 		Version = "2.1.1",
 		Date = "2026-12-20",
@@ -5667,6 +5679,231 @@ return {
 }
 end
 
+__modules["Features/Visuals/Draw"] = function()
+local Services = require("Util/Services")
+local Esp = require("Features/Visuals/Esp")
+
+local UserInputService = Services.UserInputService
+
+local Immediate = DrawingImmediate
+
+local OUTLINE = Color3.new(0, 0, 0)
+local WIDTH_RATIO = 0.55
+local CORNER_RATIO = 0.25
+local FILL_OPACITY = 0.15
+local BAR_GAP = 6
+local UP = Vector3.yAxis
+
+local Draw = {
+	available = Immediate ~= nil
+}
+
+local settings = Esp.settings
+local trove
+local window
+local paintTrove
+
+local function wants(opts)
+	return opts.enabled and (opts.boxes or opts.tracers)
+end
+
+local function menuBounds()
+	if not window or not window.Visible then
+		return nil
+	end
+
+	local root = window.Root
+	local low = root.AbsolutePosition
+
+	return low, low + root.AbsoluteSize
+end
+
+local function overlaps(position, size, low, high)
+	return position.X - BAR_GAP < high.X and position.X + size.X > low.X and position.Y < high.Y and position.Y + size.Y > low.Y
+end
+
+local function span(p, q, t0, t1)
+	if p == 0 then
+		if q < 0 then
+			return nil
+		end
+
+		return t0, t1
+	end
+
+	local t = q / p
+	if p < 0 then
+		t0 = math.max(t0, t)
+	else
+		t1 = math.min(t1, t)
+	end
+
+	if t0 > t1 then
+		return nil
+	end
+
+	return t0, t1
+end
+
+local function line(a, b, color, low, high)
+	if not low then
+		Immediate.Line(a, b, color, 1, 1)
+		return
+	end
+
+	local d = b - a
+	local t0, t1 = span(-d.X, a.X - low.X, 0, 1)
+	if t0 then
+		t0, t1 = span(d.X, high.X - a.X, t0, t1)
+	end
+	if t0 then
+		t0, t1 = span(-d.Y, a.Y - low.Y, t0, t1)
+	end
+	if t0 then
+		t0, t1 = span(d.Y, high.Y - a.Y, t0, t1)
+	end
+
+	if not t0 then
+		Immediate.Line(a, b, color, 1, 1)
+		return
+	end
+
+	if t0 > 0 then
+		Immediate.Line(a, a + d * t0, color, 1, 1)
+	end
+	if t1 < 1 then
+		Immediate.Line(a + d * t1, b, color, 1, 1)
+	end
+end
+
+local function corner(x, y, dx, dy, length, color, thickness)
+	local point = Vector2.new(x, y)
+	Immediate.Line(point, Vector2.new(x + dx * length, y), color, 1, thickness)
+	Immediate.Line(point, Vector2.new(x, y + dy * length), color, 1, thickness)
+end
+
+local function corners(position, size, color, thickness)
+	local x, y = position.X, position.Y
+	local w, h = size.X, size.Y
+	local length = math.max(math.round(math.min(w, h) * CORNER_RATIO), 2)
+
+	corner(x, y, 1, 1, length, color, thickness)
+	corner(x + w, y, -1, 1, length, color, thickness)
+	corner(x, y + h, 1, -1, length, color, thickness)
+	corner(x + w, y + h, -1, -1, length, color, thickness)
+end
+
+local function box(opts, position, size, color)
+	if opts.boxFill then
+		Immediate.FilledRectangle(position, size, color, FILL_OPACITY, 0)
+	end
+
+	if opts.boxStyle == "Corners" then
+		corners(position, size, OUTLINE, 3)
+		corners(position, size, color, 1)
+	else
+		Immediate.Rectangle(position, size, OUTLINE, 1, 0, 3)
+		Immediate.Rectangle(position, size, color, 1, 0, 1)
+	end
+end
+
+local function healthBar(humanoid, position, size)
+	local fraction = humanoid.MaxHealth > 0 and math.clamp(humanoid.Health / humanoid.MaxHealth, 0, 1) or 0
+	local filled = math.round(size.Y * fraction)
+
+	Immediate.FilledRectangle(Vector2.new(position.X - BAR_GAP, position.Y - 1), Vector2.new(4, size.Y + 2), OUTLINE, 1, 0)
+	if filled > 0 then
+		Immediate.FilledRectangle(Vector2.new(position.X - BAR_GAP + 1, position.Y + size.Y - filled), Vector2.new(2, filled), Esp.healthColor(fraction), 1, 0)
+	end
+end
+
+local function tracerOrigin(camera)
+	local viewport = camera.ViewportSize
+	if settings.tracerFrom == "Mouse" then
+		return UserInputService:GetMouseLocation()
+	elseif settings.tracerFrom == "Center" then
+		return viewport / 2
+	end
+
+	return Vector2.new(viewport.X / 2, viewport.Y)
+end
+
+local function drawEntry(entry, camera, origin, low, high)
+	local opts = entry.opts
+	if not (opts.boxes or opts.tracers) then
+		return
+	end
+
+	local root, head, humanoid = entry.root, entry.head, entry.humanoid
+	local legs = if humanoid.RigType == Enum.HumanoidRigType.R6 then 2 else humanoid.HipHeight
+	local top = camera:WorldToViewportPoint(head.Position + UP * (head.Size.Y / 2))
+	local bottom = camera:WorldToViewportPoint(root.Position - UP * (root.Size.Y / 2 + legs))
+	if top.Z <= 0 or bottom.Z <= 0 then
+		return
+	end
+
+	local height = math.max(math.round(bottom.Y - top.Y), 4)
+	local width = math.max(math.round(height * WIDTH_RATIO), 3)
+	local position = Vector2.new(math.round((top.X + bottom.X) / 2 - width / 2), math.round(top.Y))
+	local size = Vector2.new(width, height)
+	local color = entry.color
+
+	if opts.tracers then
+		line(origin, Vector2.new(position.X + width / 2, position.Y + height), color, low, high)
+	end
+
+	if opts.boxes and not (low and overlaps(position, size, low, high)) then
+		box(opts, position, size, color)
+		if opts.boxHealth then
+			healthBar(humanoid, position, size)
+		end
+	end
+end
+
+local function paint()
+	local camera = workspace.CurrentCamera
+	if not camera then
+		return
+	end
+
+	local origin = tracerOrigin(camera)
+	local low, high = menuBounds()
+	local range = settings.range
+
+	for _, entry in Esp.entries do
+		if entry.distance <= range and entry.root.Parent then
+			drawEntry(entry, camera, origin, low, high)
+		end
+	end
+end
+
+function Draw.refresh()
+	if not Immediate or not trove then
+		return
+	end
+
+	local want = settings.enabled and (wants(settings.players) or wants(settings.npcs))
+	if want and not paintTrove then
+		paintTrove = trove:Extend()
+		paintTrove:Add(Immediate.GetPaint(0):Connect(paint), "Disconnect")
+	elseif not want and paintTrove then
+		trove:Remove(paintTrove)
+		paintTrove = nil
+	end
+end
+
+function Draw.start(parentTrove, menu)
+	trove = parentTrove
+	window = menu
+	trove:Add(function()
+		paintTrove = nil
+	end)
+	Draw.refresh()
+end
+
+return Draw
+end
+
 __modules["Features/Visuals/Esp"] = function()
 local Config = require("Config")
 local Services = require("Util/Services")
@@ -5681,30 +5918,44 @@ local UPDATE_INTERVAL = 0.2
 local LOW_HEALTH = Color3.fromRGB(230, 60, 60)
 local BAR_BACK = Color3.fromRGB(15, 15, 15)
 
-local Esp = {
-	settings = {
-		enabled = false,
-		players = true,
-		npcs = false,
-		range = Config.Visuals.Range,
+local function group(enabled, color)
+	return {
+		enabled = enabled,
+		color = color,
 		names = true,
 		distance = true,
 		weapon = true,
 		health = true,
 		posture = true,
-		textSize = 13,
 		chams = false,
+		boxes = false,
+		boxStyle = "Full",
+		boxFill = false,
+		boxHealth = true,
+		tracers = false
+	}
+end
+
+local entries = {}
+
+local Esp = {
+	settings = {
+		enabled = false,
+		range = Config.Visuals.Range,
+		textSize = 13,
 		maxChams = Config.Visuals.MaxOutlines,
 		fill = 0.8,
 		demonColor = true,
+		tracerFrom = "Bottom",
+		players = group(true, Color3.fromRGB(150, 200, 60)),
+		npcs = group(false, Color3.fromRGB(230, 200, 90)),
 		colors = {
-			player = Color3.fromRGB(150, 200, 60),
-			npc = Color3.fromRGB(230, 200, 90),
 			demon = Color3.fromRGB(235, 70, 70),
 			health = Color3.fromRGB(90, 220, 110),
 			posture = Color3.fromRGB(240, 190, 60)
 		}
 	},
+	entries = entries,
 	count = 0
 }
 
@@ -5712,7 +5963,6 @@ local settings = Esp.settings
 local trove
 local enabledTrove
 local folder
-local entries = {}
 local pending = {}
 local elapsed = 0
 
@@ -5744,7 +5994,11 @@ local function colorFor(entry)
 		return settings.colors.demon
 	end
 
-	return entry.player and settings.colors.player or settings.colors.npc
+	return entry.opts.color
+end
+
+function Esp.healthColor(fraction)
+	return LOW_HEALTH:Lerp(settings.colors.health, math.clamp(fraction, 0, 1))
 end
 
 local function nameFor(model, player)
@@ -5785,10 +6039,10 @@ local function wanted(model)
 
 	local player = playerOf(model)
 	if player then
-		return player ~= LocalPlayer and settings.players
+		return player ~= LocalPlayer and settings.players.enabled
 	end
 
-	return settings.npcs
+	return settings.npcs.enabled
 end
 
 local function bar(parent, order, height)
@@ -5841,17 +6095,18 @@ local function updatePosture(entry)
 		return
 	end
 
-	entry.postureBar.Visible = settings.posture
+	entry.postureBar.Visible = entry.opts.posture
 	local max = p:IsA("DoubleConstrainedValue") and p.MaxValue or 100
 	setFill(entry.postureFill, max > 0 and p.Value / max or 0, settings.colors.posture)
 end
 
 local function updateInfo(entry)
+	local opts = entry.opts
 	local parts = {}
-	if settings.distance and entry.distance < math.huge then
+	if opts.distance and entry.distance < math.huge then
 		table.insert(parts, string.format("%dm", entry.distance))
 	end
-	if settings.weapon then
+	if opts.weapon then
 		local weapon = weaponFor(entry.model)
 		if weapon then
 			table.insert(parts, weapon)
@@ -5866,12 +6121,15 @@ local function updateInfo(entry)
 end
 
 local function style(entry)
+	local opts = entry.opts
 	local color = colorFor(entry)
+	entry.color = color
 	entry.name.Text = nameFor(entry.model, entry.player)
 	entry.name.TextColor3 = color
-	entry.name.Visible = settings.names
-	entry.healthBar.Visible = settings.health
+	entry.name.Visible = opts.names
+	entry.healthBar.Visible = opts.health
 	entry.gui.MaxDistance = settings.range
+	entry.gui.Enabled = opts.names or opts.distance or opts.weapon or opts.health or opts.posture
 	for _, label in { entry.name, entry.info } do
 		label.TextSize = settings.textSize
 		label.Size = UDim2.new(1, 0, 0, settings.textSize + 2)
@@ -5947,10 +6205,13 @@ local function addEntry(model)
 		Parent = gui
 	})
 
+	local player = playerOf(model)
 	local entry = {
 		model = model,
-		player = playerOf(model),
+		player = player,
+		opts = player and settings.players or settings.npcs,
 		humanoid = humanoid,
+		head = head,
 		root = root,
 		gui = gui,
 		trove = entryTrove,
@@ -6029,15 +6290,11 @@ local function step(dt)
 		end
 		entry.distance = distance
 
-		if settings.chams and inRange then
+		if entry.opts.chams and inRange then
 			table.insert(near, entry)
 		elseif entry.highlight and entry.highlight.Enabled then
 			entry.highlight.Enabled = false
 		end
-	end
-
-	if not settings.chams then
-		return
 	end
 
 	table.sort(near, function(a, b)
@@ -6150,13 +6407,417 @@ end
 return Esp
 end
 
+__modules["Features/Visuals/Preview"] = function()
+local Esp = require("Features/Visuals/Esp")
+local Sense = require("Packages/Sense")
+
+local HEIGHT = 230
+local BODY = Color3.fromRGB(70, 70, 70)
+local OUTLINE = Color3.new(0, 0, 0)
+local BAR_BACK = Color3.fromRGB(15, 15, 15)
+local HEALTH = 0.7
+local POSTURE = 0.4
+local FIGURE_TOP = 78
+local FIGURE_HEIGHT = 124
+local WIDTH_RATIO = 0.55
+
+local SAMPLES = {
+	Players = {
+		name = "Player",
+		info = "35m  Katana"
+	},
+	NPCs = {
+		name = "Bandit",
+		info = "35m  Water"
+	}
+}
+
+local Preview = {}
+
+local function create(class, props)
+	local inst = Instance.new(class)
+	if inst:IsA("GuiObject") then
+		inst.BorderSizePixel = 0
+	end
+	for k, v in props do
+		inst[k] = v
+	end
+
+	return inst
+end
+
+local function rect(parent, x, y, w, h, color, transparency)
+	return create("Frame", {
+		Position = UDim2.fromOffset(x, y),
+		Size = UDim2.fromOffset(w, h),
+		BackgroundColor3 = color,
+		BackgroundTransparency = transparency or 0,
+		Parent = parent
+	})
+end
+
+local function placeLine(frame, a, b)
+	local delta = b - a
+	local center = (a + b) / 2
+	frame.AnchorPoint = Vector2.new(0.5, 0.5)
+	frame.Position = UDim2.fromOffset(center.X, center.Y)
+	frame.Size = UDim2.fromOffset(delta.Magnitude, 1)
+	frame.Rotation = math.deg(math.atan2(delta.Y, delta.X))
+end
+
+local function figure(parent, x, y, height)
+	local unit = height / 6.2
+	local parts = {}
+
+	local function part(px, py, pw, ph, round)
+		local frame = rect(parent, math.round(x + px * unit), math.round(y + py * unit), math.round(pw * unit), math.round(ph * unit), BODY)
+		if round then
+			create("UICorner", {
+				CornerRadius = UDim.new(0.5, 0),
+				Parent = frame
+			})
+		end
+		table.insert(parts, frame)
+	end
+
+	part(-0.6, 0, 1.2, 1.2, true)
+	part(-1, 1.25, 2, 2.1)
+	part(-1.55, 1.25, 0.5, 2)
+	part(1.05, 1.25, 0.5, 2)
+	part(-1, 3.4, 0.95, 2.8)
+	part(0.05, 3.4, 0.95, 2.8)
+
+	return parts
+end
+
+function Preview.build(Box, trove)
+	local settings = Esp.settings
+	local holder = Box:AddFrame(HEIGHT)
+	holder.ClipsDescendants = true
+
+	local area = rect(holder, 0, 0, 0, HEIGHT, Color3.fromRGB(14, 14, 14))
+	area.Size = UDim2.new(1, 0, 1, 0)
+
+	local which = "Players"
+	local parts = {}
+	local strokes = {}
+	local overlay
+
+	local function clear()
+		for _, frame in parts do
+			frame:Destroy()
+		end
+		table.clear(parts)
+		table.clear(strokes)
+		if overlay then
+			overlay:Destroy()
+		end
+	end
+
+	local function render()
+		clear()
+
+		local width = area.AbsoluteSize.X
+		if width <= 0 then
+			width = 200
+		end
+
+		local opts = which == "NPCs" and settings.npcs or settings.players
+		local sample = SAMPLES[which]
+		local color = opts.color
+		local shown = settings.enabled and opts.enabled
+		local centerX = math.round(width / 2)
+
+		parts = figure(area, centerX, FIGURE_TOP, FIGURE_HEIGHT)
+		overlay = create("Frame", {
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			Parent = area
+		})
+
+		if not shown then
+			create("TextLabel", {
+				Position = UDim2.fromOffset(0, 8),
+				Size = UDim2.new(1, 0, 0, 14),
+				BackgroundTransparency = 1,
+				FontFace = Sense.Theme.Font,
+				TextSize = 12,
+				TextColor3 = Sense.Theme.TextDim,
+				Text = settings.enabled and ("Show " .. which .. " is off") or "ESP is off",
+				Parent = overlay
+			})
+			return
+		end
+
+		if opts.chams then
+			local tint = BODY:Lerp(color, 1 - settings.fill)
+			for _, frame in parts do
+				frame.BackgroundColor3 = tint
+				table.insert(strokes, create("UIStroke", {
+					Color = color,
+					Thickness = 1,
+					Parent = frame
+				}))
+			end
+		end
+
+		local boxHeight = FIGURE_HEIGHT
+		local boxWidth = math.round(boxHeight * WIDTH_RATIO)
+		local boxX = centerX - math.round(boxWidth / 2)
+		local boxY = FIGURE_TOP
+
+		if opts.tracers then
+			local origin = Vector2.new(width / 2, HEIGHT)
+			if settings.tracerFrom == "Center" then
+				origin = Vector2.new(width / 2, HEIGHT / 2)
+			elseif settings.tracerFrom == "Mouse" then
+				origin = Vector2.new(width * 0.2, HEIGHT * 0.85)
+			end
+			local tracer = rect(overlay, 0, 0, 1, 1, color)
+			placeLine(tracer, origin, Vector2.new(centerX, boxY + boxHeight))
+		end
+
+		if opts.boxes then
+			if opts.boxFill then
+				rect(overlay, boxX, boxY, boxWidth, boxHeight, color, 0.85)
+			end
+
+			local length = if opts.boxStyle == "Corners" then math.round(math.min(boxWidth, boxHeight) * 0.25) else nil
+			local lines = {}
+			for _, c in {
+				{ boxX, boxY, 1, 1 },
+				{ boxX + boxWidth, boxY, -1, 1 },
+				{ boxX, boxY + boxHeight, 1, -1 },
+				{ boxX + boxWidth, boxY + boxHeight, -1, -1 },
+			} do
+				local cx, cy, dx, dy = c[1], c[2], c[3], c[4]
+				local across = length or boxWidth
+				local down = length or boxHeight
+				table.insert(lines, { if dx > 0 then cx else cx - across, cy, across + 1, 1 })
+				table.insert(lines, { cx, if dy > 0 then cy else cy - down, 1, down + 1 })
+			end
+			for _, l in lines do
+				rect(overlay, l[1] - 1, l[2] - 1, l[3] + 2, l[4] + 2, OUTLINE)
+			end
+			for _, l in lines do
+				rect(overlay, l[1], l[2], l[3], l[4], color)
+			end
+
+			if opts.boxHealth then
+				local filled = math.round(boxHeight * HEALTH)
+				rect(overlay, boxX - 6, boxY - 1, 4, boxHeight + 2, OUTLINE)
+				rect(overlay, boxX - 5, boxY + boxHeight - filled, 2, filled, Esp.healthColor(HEALTH))
+			end
+		end
+
+		local stack = {}
+		if opts.names then
+			table.insert(stack, { kind = "text", text = sample.name, color = color })
+		end
+		local info = {}
+		if opts.distance then
+			table.insert(info, string.match(sample.info, "^(%S+)"))
+		end
+		if opts.weapon then
+			table.insert(info, string.match(sample.info, "(%S+)$"))
+		end
+		if #info > 0 then
+			table.insert(stack, { kind = "text", text = table.concat(info, "  "), color = Color3.new(1, 1, 1) })
+		end
+		if opts.health then
+			table.insert(stack, { kind = "bar", height = 3, fraction = HEALTH, color = Esp.healthColor(HEALTH) })
+		end
+		if opts.posture then
+			table.insert(stack, { kind = "bar", height = 2, fraction = POSTURE, color = settings.colors.posture })
+		end
+
+		local y = FIGURE_TOP - 6
+		for i = #stack, 1, -1 do
+			local item = stack[i]
+			if item.kind == "bar" then
+				y -= item.height + 2
+				local back = rect(overlay, centerX - 35, y, 70, item.height + 2, BAR_BACK, 0.25)
+				rect(back, 1, 1, math.round(68 * item.fraction), item.height, item.color)
+			else
+				local size = settings.textSize
+				y -= size + 2
+				create("TextLabel", {
+					Position = UDim2.fromOffset(0, y),
+					Size = UDim2.new(1, 0, 0, size + 2),
+					BackgroundTransparency = 1,
+					FontFace = Sense.Theme.Font,
+					TextSize = size,
+					TextColor3 = item.color,
+					TextStrokeTransparency = 0.4,
+					Text = item.text,
+					Parent = overlay
+				})
+			end
+			y -= 1
+		end
+	end
+
+	local queued = false
+	local function schedule()
+		if queued then
+			return
+		end
+
+		queued = true
+		task.defer(function()
+			queued = false
+			if holder.Parent then
+				render()
+			end
+		end)
+	end
+
+	Box:AddDropdown({
+		Text = "Preview",
+		Flag = "VisualsPreviewKind",
+		Options = { "Players", "NPCs" },
+		Default = which,
+		Callback = function(value)
+			which = value or "Players"
+			schedule()
+		end,
+	})
+
+	trove:Connect(holder:GetPropertyChangedSignal("AbsoluteSize"), schedule)
+
+	Preview.update = schedule
+	render()
+end
+
+function Preview.update() end
+
+return Preview
+end
+
 __modules["Features/Visuals"] = function()
 local Esp = require("Features/Visuals/Esp")
+local Draw = require("Features/Visuals/Draw")
+local Preview = require("Features/Visuals/Preview")
 
 local Visuals = {
 	Title = "Visuals",
 	Icon = "user",
 }
+
+local function refresh()
+	Esp.refresh()
+	Draw.refresh()
+	Preview.update()
+end
+
+local function groupBox(Tab, side, title, prefix, colorFlag, opts)
+	local Box = Tab:AddGroupbox({
+		Name = title,
+		Side = side
+	})
+
+	Box:AddToggle({
+		Text = "Show " .. title,
+		Flag = prefix,
+		Default = opts.enabled,
+		Callback = function(value)
+			opts.enabled = value
+			refresh()
+		end,
+	}):AddColorPicker({
+		Flag = colorFlag,
+		Default = opts.color,
+		Callback = function(color)
+			opts.color = color
+			refresh()
+		end,
+	})
+
+	Box:AddDivider()
+
+	for _, def in {
+		{ "Names", "Names", "names" },
+		{ "Distance", "Distance", "distance" },
+		{ "Weapon / breathing", "Weapon", "weapon" },
+		{ "Health bar", "Health", "health" },
+		{ "Posture bar", "Posture", "posture" },
+		{ "Outline", "Chams", "chams" },
+	} do
+		Box:AddToggle({
+			Text = def[1],
+			Flag = prefix .. def[2],
+			Default = opts[def[3]],
+			Callback = function(value)
+				opts[def[3]] = value
+				refresh()
+			end,
+		})
+	end
+
+	if not Draw.available then
+		Box:AddLabel({
+			Text = "Boxes and tracers need Volt's DrawingImmediate.",
+			Wrap = true
+		})
+
+		return Box
+	end
+
+	Box:AddDivider()
+
+	Box:AddToggle({
+		Text = "Boxes",
+		Flag = prefix .. "Boxes",
+		Default = opts.boxes,
+		Callback = function(value)
+			opts.boxes = value
+			refresh()
+		end,
+	})
+
+	Box:AddDropdown({
+		Text = "Box style",
+		Flag = prefix .. "BoxStyle",
+		Options = { "Full", "Corners" },
+		Default = opts.boxStyle,
+		Callback = function(value)
+			opts.boxStyle = value or "Full"
+			refresh()
+		end,
+	})
+
+	Box:AddToggle({
+		Text = "Box fill",
+		Flag = prefix .. "BoxFill",
+		Default = opts.boxFill,
+		Callback = function(value)
+			opts.boxFill = value
+			refresh()
+		end,
+	})
+
+	Box:AddToggle({
+		Text = "Health bar on box",
+		Flag = prefix .. "BoxHealth",
+		Default = opts.boxHealth,
+		Callback = function(value)
+			opts.boxHealth = value
+			refresh()
+		end,
+	})
+
+	Box:AddToggle({
+		Text = "Tracers",
+		Flag = prefix .. "Tracers",
+		Default = opts.tracers,
+		Callback = function(value)
+			opts.tracers = value
+			refresh()
+		end,
+	})
+
+	return Box
+end
 
 function Visuals.build(Tab, ctx)
 	local settings = Esp.settings
@@ -6173,61 +6834,12 @@ function Visuals.build(Tab, ctx)
 		Default = false,
 		Callback = function(value)
 			Esp.setEnabled(value)
+			Draw.refresh()
+			Preview.update()
 		end,
 	}):AddKeybind({
 		Flag = "VisualsEspKey",
 		Mode = "Toggle"
-	})
-
-	Main:AddToggle({
-		Text = "Players",
-		Flag = "VisualsPlayers",
-		Default = settings.players,
-		Callback = function(value)
-			settings.players = value
-			Esp.refresh()
-		end,
-	}):AddColorPicker({
-		Flag = "VisualsPlayerColor",
-		Default = colors.player,
-		Callback = function(color)
-			colors.player = color
-			Esp.refresh()
-		end,
-	})
-
-	Main:AddToggle({
-		Text = "NPCs",
-		Flag = "VisualsNpcs",
-		Default = settings.npcs,
-		Callback = function(value)
-			settings.npcs = value
-			Esp.refresh()
-		end,
-	}):AddColorPicker({
-		Flag = "VisualsNpcColor",
-		Default = colors.npc,
-		Callback = function(color)
-			colors.npc = color
-			Esp.refresh()
-		end,
-	})
-
-	Main:AddToggle({
-		Text = "Demons in their own color",
-		Flag = "VisualsDemonColor",
-		Default = settings.demonColor,
-		Callback = function(value)
-			settings.demonColor = value
-			Esp.refresh()
-		end,
-	}):AddColorPicker({
-		Flag = "VisualsDemonColorPick",
-		Default = colors.demon,
-		Callback = function(color)
-			colors.demon = color
-			Esp.refresh()
-		end,
 	})
 
 	Main:AddSlider({
@@ -6240,66 +6852,11 @@ function Visuals.build(Tab, ctx)
 		Step = 50,
 		Callback = function(value)
 			settings.range = value
-			Esp.refresh()
+			refresh()
 		end,
 	})
 
-	local Info = Tab:AddGroupbox({
-		Name = "Info",
-		Side = "Right"
-	})
-
-	for _, def in {
-		{ "Names", "VisualsNames", "names" },
-		{ "Distance", "VisualsDistance", "distance" },
-		{ "Weapon / breathing", "VisualsWeapon", "weapon" },
-	} do
-		Info:AddToggle({
-			Text = def[1],
-			Flag = def[2],
-			Default = settings[def[3]],
-			Callback = function(value)
-				settings[def[3]] = value
-				Esp.refresh()
-			end,
-		})
-	end
-
-	Info:AddToggle({
-		Text = "Health bar",
-		Flag = "VisualsHealth",
-		Default = settings.health,
-		Callback = function(value)
-			settings.health = value
-			Esp.refresh()
-		end,
-	}):AddColorPicker({
-		Flag = "VisualsHealthColor",
-		Default = colors.health,
-		Callback = function(color)
-			colors.health = color
-			Esp.refresh()
-		end,
-	})
-
-	Info:AddToggle({
-		Text = "Posture bar",
-		Flag = "VisualsPosture",
-		Default = settings.posture,
-		Callback = function(value)
-			settings.posture = value
-			Esp.refresh()
-		end,
-	}):AddColorPicker({
-		Flag = "VisualsPostureColor",
-		Default = colors.posture,
-		Callback = function(color)
-			colors.posture = color
-			Esp.refresh()
-		end,
-	})
-
-	Info:AddSlider({
+	Main:AddSlider({
 		Text = "Text size",
 		Flag = "VisualsTextSize",
 		Default = settings.textSize,
@@ -6308,26 +6865,65 @@ function Visuals.build(Tab, ctx)
 		Step = 1,
 		Callback = function(value)
 			settings.textSize = value
-			Esp.refresh()
+			refresh()
 		end,
 	})
 
-	local Outline = Tab:AddGroupbox({
-		Name = "Outline",
-		Side = "Right"
-	})
-
-	Outline:AddToggle({
-		Text = "Outline characters",
-		Flag = "VisualsChams",
-		Default = settings.chams,
+	Main:AddToggle({
+		Text = "Demons in their own color",
+		Flag = "VisualsDemonColor",
+		Default = settings.demonColor,
 		Callback = function(value)
-			settings.chams = value
-			Esp.refresh()
+			settings.demonColor = value
+			refresh()
+		end,
+	}):AddColorPicker({
+		Flag = "VisualsDemonColorPick",
+		Default = colors.demon,
+		Callback = function(color)
+			colors.demon = color
+			refresh()
 		end,
 	})
 
-	Outline:AddSlider({
+	Main:AddLabel({
+		Text = "Health color"
+	}):AddColorPicker({
+		Flag = "VisualsHealthColor",
+		Default = colors.health,
+		Callback = function(color)
+			colors.health = color
+			refresh()
+		end,
+	})
+
+	Main:AddLabel({
+		Text = "Posture color"
+	}):AddColorPicker({
+		Flag = "VisualsPostureColor",
+		Default = colors.posture,
+		Callback = function(color)
+			colors.posture = color
+			refresh()
+		end,
+	})
+
+	if Draw.available then
+		Main:AddDropdown({
+			Text = "Tracers from",
+			Flag = "VisualsTracerFrom",
+			Options = { "Bottom", "Center", "Mouse" },
+			Default = settings.tracerFrom,
+			Callback = function(value)
+				settings.tracerFrom = value or "Bottom"
+				refresh()
+			end,
+		})
+	end
+
+	Main:AddDivider()
+
+	Main:AddSlider({
 		Text = "Max outlines",
 		Flag = "VisualsMaxOutlines",
 		Default = settings.maxChams,
@@ -6336,12 +6932,12 @@ function Visuals.build(Tab, ctx)
 		Step = 1,
 		Callback = function(value)
 			settings.maxChams = value
-			Esp.refresh()
+			refresh()
 		end,
 	})
 
-	Outline:AddSlider({
-		Text = "Fill transparency",
+	Main:AddSlider({
+		Text = "Outline fill",
 		Flag = "VisualsFill",
 		Suffix = "%",
 		Default = math.floor(settings.fill * 100 + 0.5),
@@ -6350,15 +6946,26 @@ function Visuals.build(Tab, ctx)
 		Step = 5,
 		Callback = function(value)
 			settings.fill = value / 100
-			Esp.refresh()
+			refresh()
 		end,
 	})
 
-	Outline:AddLabel({
-		Text = "Roblox draws at most 31 outlines."
+	Main:AddLabel({
+		Text = "Roblox draws at most 31 outlines.",
+		Wrap = true
 	})
 
+	local Look = Tab:AddGroupbox({
+		Name = "Preview",
+		Side = "Right"
+	})
+	Preview.build(Look, ctx.trove)
+
+	groupBox(Tab, "Left", "Players", "VisualsPlayers", "VisualsPlayerColor", settings.players)
+	groupBox(Tab, "Right", "NPCs", "VisualsNpcs", "VisualsNpcColor", settings.npcs)
+
 	Esp.start(ctx.trove)
+	Draw.start(ctx.trove, ctx.Window)
 end
 
 return Visuals
@@ -6613,12 +7220,16 @@ end
 -- A full-width row in the groupbox body, placed after everything added so far.
 function Base.row(groupbox: any, height: number): Frame
 	groupbox._order += 1
-	return Util.create("Frame", {
+
+	local row = Util.create("Frame", {
 		Size = UDim2.new(1, 0, 0, height),
 		BackgroundTransparency = 1,
 		LayoutOrder = groupbox._order,
 		Parent = groupbox.Body,
 	})
+	groupbox._lastRow = row
+
+	return row
 end
 
 return Base
@@ -6892,6 +7503,7 @@ __modules["Packages/Sense/Elements/Dropdown"] = function()
 -- Container: ReplicatedStorage.Sense.Elements
 
 local Base = require("Packages/Sense/Elements/Base")
+local Scroll = require("Packages/Sense/Scroll")
 local Theme = require("Packages/Sense/Theme")
 local Types = require("Packages/Sense/Types")
 local Util = require("Packages/Sense/Util")
@@ -6966,21 +7578,21 @@ return function(groupbox: any, options: Types.DropdownOptions): any
 		Visible = false,
 		Parent = library.Overlay,
 	})
+	local inner = Util.inset(popup, 1, Theme.Popup)
 	local list = create("ScrollingFrame", {
-		Position = UDim2.fromOffset(1, 1),
-		Size = UDim2.new(1, -2, 1, -2),
-		BackgroundColor3 = Theme.Popup,
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
 		CanvasSize = UDim2.fromOffset(0, 0),
 		AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		ScrollingDirection = Enum.ScrollingDirection.Y,
-		ScrollBarThickness = 2,
-		ScrollBarImageColor3 = Theme.TextDark,
-		Parent = popup,
+		ScrollBarThickness = 0,
+		Parent = inner,
 	}, {
 		create("UIListLayout", {
 			SortOrder = Enum.SortOrder.LayoutOrder
 		}),
 	})
+	Scroll.attach(library, list, inner, false)
 
 	local function isSelected(option: string): boolean
 		if multi then
@@ -7691,27 +8303,22 @@ local Label = require("Packages/Sense/Elements/Label")
 local Slider = require("Packages/Sense/Elements/Slider")
 local Textbox = require("Packages/Sense/Elements/Textbox")
 local Toggle = require("Packages/Sense/Elements/Toggle")
+local Base = require("Packages/Sense/Elements/Base")
 
+local Scroll = require("Packages/Sense/Scroll")
 local Theme = require("Packages/Sense/Theme")
 local Types = require("Packages/Sense/Types")
 local Util = require("Packages/Sense/Util")
+
+local PADDING_TOP = 16
+local PADDING_BOTTOM = 14
+local BORDER = 2
+local CLIP = 6
 
 local create = Util.create
 
 local Groupbox = {}
 Groupbox.__index = Groupbox
-
--- A full-width frame that grows with its content and pads it by `pad` pixels.
-local function autoFrame(parent: Instance, color: Color3, pad: number): Frame
-	local frame = create("Frame", {
-		Size = UDim2.fromScale(1, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundColor3 = color,
-		Parent = parent,
-	})
-	Util.padding(frame, pad, pad, pad, pad)
-	return frame
-end
 
 function Groupbox.new(tab: any, options: Types.GroupboxOptions): any
 	local self: any = setmetatable({}, Groupbox)
@@ -7721,39 +8328,42 @@ function Groupbox.new(tab: any, options: Types.GroupboxOptions): any
 	self.Name = options.Name
 	self._order = 0
 
-	local column = if options.Side == "Right" then tab.Right else tab.Left
-	local count = 0
-	for _, child in column:GetChildren() do
-		if child:IsA("Frame") then
-			count += 1
-		end
-	end
+	local side = if options.Side == "Right" then "Right" else "Left"
+	local list = tab.Boxes[side]
 
 	local holder = create("Frame", {
 		Name = options.Name,
-		Size = UDim2.fromScale(1, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundTransparency = 1,
-		LayoutOrder = count + 1,
-		Parent = column,
+		Size = UDim2.new(1, 0, 0, 60),
+		BackgroundColor3 = Theme.BorderDark,
+		LayoutOrder = #list + 1,
+		Parent = tab[side],
 	})
+	self.Holder = holder
 
-	-- Dark outer border, light inner border, then the body.
-	local outer = autoFrame(holder, Theme.BorderDark, 1)
-	local border = autoFrame(outer, Theme.BorderLight, 1)
-	local body = create("Frame", {
+	local border = Util.inset(holder, 1, Theme.BorderLight)
+	local inner = Util.inset(border, 1, Theme.Groupbox)
+
+	local body = create("ScrollingFrame", {
 		Name = "Body",
-		Size = UDim2.fromScale(1, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundColor3 = Theme.Groupbox,
-		Parent = border,
-	}, {
-		create("UIListLayout", {
-			SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6)
-		}),
+		Position = UDim2.fromOffset(0, CLIP),
+		Size = UDim2.new(1, 0, 1, -CLIP),
+		BackgroundTransparency = 1,
+		CanvasSize = UDim2.fromOffset(0, 0),
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+		ScrollBarThickness = 0,
+		Parent = inner,
 	})
-	Util.padding(body, 16, 10, 14, 10)
+	Util.padding(body, PADDING_TOP - CLIP, 10, PADDING_BOTTOM, 10)
 	self.Body = body
+
+	local layout = create("UIListLayout", {
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Padding = UDim.new(0, 6),
+		Parent = body,
+	})
+	self.Layout = layout
+
+	Scroll.attach(self.Library, body, inner, true)
 
 	local cut = create("Frame", {
 		Name = "Title",
@@ -7774,46 +8384,86 @@ function Groupbox.new(tab: any, options: Types.GroupboxOptions): any
 		Parent = cut,
 	})
 
+	self.Library:Connect(layout:GetPropertyChangedSignal("AbsoluteContentSize"), function()
+		body.CanvasSize = UDim2.fromOffset(0, math.ceil(layout.AbsoluteContentSize.Y) + PADDING_TOP - CLIP + PADDING_BOTTOM)
+		tab:Relayout()
+	end)
+
+	table.insert(list, self)
+	table.insert(self.Library._search, {
+		Text = options.Name,
+		Tab = tab,
+		Groupbox = self,
+		Row = holder,
+	})
+
+	tab:Relayout()
 	return self
 end
 
+function Groupbox.GetHeight(self: any): number
+	return BORDER * 2 + PADDING_TOP + PADDING_BOTTOM + math.ceil(self.Layout.AbsoluteContentSize.Y)
+end
+
+function Groupbox.SetHeight(self: any, height: number)
+	self.Holder.Size = UDim2.new(1, 0, 0, height)
+end
+
+function Groupbox._index(self: any, text: string?, element: any): any
+	if text and text ~= "" then
+		table.insert(self.Library._search, {
+			Text = text,
+			Tab = self.Tab,
+			Groupbox = self,
+			Row = self._lastRow,
+			Element = element,
+		})
+	end
+
+	return element
+end
+
 function Groupbox.AddToggle(self: any, options: Types.ToggleOptions): any
-	return Toggle(self, options)
+	return self:_index(options.Text, Toggle(self, options))
 end
 
 function Groupbox.AddSlider(self: any, options: Types.SliderOptions): any
-	return Slider(self, options)
+	return self:_index(options.Text, Slider(self, options))
 end
 
 function Groupbox.AddDropdown(self: any, options: Types.DropdownOptions): any
-	return Dropdown(self, options)
+	return self:_index(options.Text, Dropdown(self, options))
 end
 
 function Groupbox.AddButton(self: any, options: Types.ButtonOptions): any
-	return Button(self, options)
+	return self:_index(options.Text, Button(self, options))
 end
 
 function Groupbox.AddTextbox(self: any, options: Types.TextboxOptions): any
-	return Textbox(self, options)
+	return self:_index(options.Text, Textbox(self, options))
 end
 
 function Groupbox.AddLabel(self: any, options: Types.LabelOptions): any
-	return Label(self, options)
+	return self:_index(options.Text, Label(self, options))
+end
+
+function Groupbox.AddFrame(self: any, height: number): Frame
+	return Base.row(self, height)
 end
 
 function Groupbox.AddKeybind(self: any, options: Types.KeybindOptions): any
-	local label = Label(self, {
+	local label = self:_index(options.Text or "Keybind", Label(self, {
 		Text = options.Text or "Keybind"
-	})
+	}))
 
 	label:AddKeybind(options)
 	return label.Addons[#label.Addons]
 end
 
 function Groupbox.AddColorPicker(self: any, options: Types.ColorPickerOptions): any
-	local label = Label(self, {
+	local label = self:_index(options.Text or "Color", Label(self, {
 		Text = options.Text or "Color"
-	})
+	}))
 	label:AddColorPicker(options)
 
 	return label.Addons[#label.Addons]
@@ -7839,9 +8489,10 @@ __modules["Packages/Sense/Icons"] = function()
 -- Built-in tab icons, drawn from plain frames so they need no uploaded images and can be recoloured.
 -- Each icon is 28 rows of 28 digits; a digit is that pixel's opacity from 0 (empty) to 4 (solid).
 -- Use one with window:AddTab({Name = "World", Icon = "globe"}).
--- Names: crosshair, eye, globe, gear, user, sliders, bolt, list, shield
+-- Names: crosshair, eye, globe, gear, user, sliders, bolt, list, shield, search
 -- Container: ReplicatedStorage.Sense
 
+local Texture = require("Packages/Sense/Texture")
 local Util = require("Packages/Sense/Util")
 
 local MAX_LEVEL = 4
@@ -8121,6 +8772,36 @@ Icons.Data = {
 		"0000000000000000000000000000",
 		"0000000000000000000000000000",
 	},
+	search = {
+		"0000000000000000000000000000",
+		"0000000000000000000000000000",
+		"0000000000111000000000000000",
+		"0000000134444431000000000000",
+		"0000003444444444300000000000",
+		"0000034432101234430000000000",
+		"0000344200000002443000000000",
+		"0001442000000000244100000000",
+		"0003430000000000034300000000",
+		"0004420000000000024400000000",
+		"0014410000000000014410000000",
+		"0014400000000000004410000000",
+		"0014410000000000014410000000",
+		"0004420000000000024400000000",
+		"0003430000000000034300000000",
+		"0001442000000000244100000000",
+		"0000344200000002444000000000",
+		"0000034432101234444300000000",
+		"0000003444444444444430000000",
+		"0000000134444431034443000000",
+		"0000000000111000003444300000",
+		"0000000000000000000344430000",
+		"0000000000000000000034443000",
+		"0000000000000000000003444100",
+		"0000000000000000000000344000",
+		"0000000000000000000000010000",
+		"0000000000000000000000000000",
+		"0000000000000000000000000000",
+	},
 } :: {[string]: {string}}
 
 function Icons.has(name: string): boolean
@@ -8167,6 +8848,86 @@ function Icons.setColor(holder: Frame, color: Color3)
 			pixel.BackgroundColor3 = color
 		end
 	end
+end
+
+local function png(name: string): string
+	local data = Icons.Data[name]
+	local rows = {}
+
+	for y = 1, Icons.Size do
+		local source = data[y] or ""
+		local row = {}
+
+		for x = 1, Icons.Size do
+			local level = math.clamp((string.byte(source, x) or 48) - 48, 0, MAX_LEVEL)
+			table.insert(row, string.char(255, 255, 255, math.round(level / MAX_LEVEL * 255)))
+		end
+
+		table.insert(rows, table.concat(row))
+	end
+
+	return Texture.encode(Icons.Size, Icons.Size, rows)
+end
+
+function Icons.image(library: any, name: string): string?
+	local cache = library._icons
+	if cache[name] == nil then
+		local ok, asset = pcall(Texture.asset, library, `icon-{name}.png`, function()
+			return png(name)
+		end)
+
+		cache[name] = if ok and asset then asset else false
+	end
+
+	return cache[name] or nil
+end
+
+function Icons.create(library: any, name: string, color: Color3): {[string]: any}
+	local asset = Icons.image(library, name)
+
+	if asset then
+		local image = Util.create("ImageLabel", {
+			Name = name,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(Icons.Size, Icons.Size),
+			BackgroundTransparency = 1,
+			Image = asset,
+			ImageColor3 = color,
+		})
+
+		return {
+			Object = image,
+
+			SetColor = function(value: Color3)
+				image.ImageColor3 = value
+			end,
+
+			SetSize = function(pixels: number)
+				image.Size = UDim2.fromOffset(pixels, pixels)
+			end,
+		}
+	end
+
+	local holder = Icons.render(name, color)
+	holder.AnchorPoint = Vector2.new(0.5, 0.5)
+	holder.Position = UDim2.fromScale(0.5, 0.5)
+
+	local scale = Util.create("UIScale", {
+		Parent = holder
+	})
+
+	return {
+		Object = holder,
+
+		SetColor = function(value: Color3)
+			Icons.setColor(holder, value)
+		end,
+
+		SetSize = function(pixels: number)
+			scale.Scale = pixels / Icons.Size
+		end,
+	}
 end
 
 return Icons
@@ -8387,6 +9148,612 @@ return function(library: any, options: Types.NotifyOptions)
 end
 end
 
+__modules["Packages/Sense/Scroll"] = function()
+-- Scroll
+-- Gamesense-style scrollbar for a ScrollingFrame: a flat track, a draggable thumb and clickable arrows.
+-- Container: ReplicatedStorage.Sense
+
+local Theme = require("Packages/Sense/Theme")
+local Util = require("Packages/Sense/Util")
+
+local WIDTH = 6
+local STEP = 60
+local MIN_THUMB = 12
+local TWEEN_TIME = 0.12
+
+local create = Util.create
+
+local Scroll = {
+	Width = WIDTH
+}
+
+local function limit(frame: ScrollingFrame): number
+	return math.max(0, frame.AbsoluteCanvasSize.Y - frame.AbsoluteWindowSize.Y)
+end
+
+function Scroll.to(frame: ScrollingFrame, y: number)
+	frame.CanvasPosition = Vector2.new(0, math.clamp(math.round(y), 0, limit(frame)))
+end
+
+function Scroll.by(frame: ScrollingFrame, delta: number)
+	local target = math.clamp(math.round(frame.CanvasPosition.Y + delta), 0, limit(frame))
+
+	Util.tween(frame, TWEEN_TIME, {
+		CanvasPosition = Vector2.new(0, target)
+	})
+end
+
+function Scroll.reveal(frame: ScrollingFrame, target: GuiObject)
+	local top = target.AbsolutePosition.Y - frame.AbsolutePosition.Y + frame.CanvasPosition.Y
+	local room = frame.AbsoluteWindowSize.Y - target.AbsoluteSize.Y
+
+	Scroll.to(frame, top - math.max(0, room) / 2)
+end
+
+local function arrowButton(holder: GuiObject, up: boolean): TextButton
+	local button = create("TextButton", {
+		Name = if up then "ScrollUp" else "ScrollDown",
+		AnchorPoint = Vector2.new(1, if up then 0 else 1),
+		Position = UDim2.new(1, -(WIDTH + 1), if up then 0 else 1, if up then 2 else -2),
+		Size = UDim2.fromOffset(13, 9),
+		BackgroundTransparency = 1,
+		Text = "",
+		Visible = false,
+		ZIndex = 3,
+		Parent = holder,
+	})
+
+	local arrow = Util.arrow(button, Theme.Text, up)
+	arrow.AnchorPoint = Vector2.new(0.5, 0.5)
+	arrow.Position = UDim2.fromScale(0.5, 0.5)
+
+	return button
+end
+
+function Scroll.attach(library: any, frame: ScrollingFrame, holder: GuiObject, arrows: boolean?): () -> ()
+	frame.ScrollBarThickness = 0
+
+	local track = create("TextButton", {
+		Name = "ScrollTrack",
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.fromScale(1, 0),
+		Size = UDim2.new(0, WIDTH, 1, 0),
+		BackgroundColor3 = Theme.ScrollTrack,
+		Text = "",
+		Visible = false,
+		ZIndex = 3,
+		Parent = holder,
+	})
+
+	local thumb = create("TextButton", {
+		Name = "Thumb",
+		Position = UDim2.fromOffset(1, 1),
+		Size = UDim2.fromOffset(WIDTH - 2, MIN_THUMB),
+		BackgroundColor3 = Theme.ScrollThumb,
+		Text = "",
+		ZIndex = 3,
+		Parent = track,
+	})
+
+	local up = if arrows then arrowButton(holder, true) else nil
+	local down = if arrows then arrowButton(holder, false) else nil
+
+	local function update()
+		local view = frame.AbsoluteWindowSize.Y
+		local canvas = frame.AbsoluteCanvasSize.Y
+		local max = canvas - view
+		local position = frame.CanvasPosition.Y
+		local room = holder.AbsoluteSize.Y - 2
+		local scrollable = max >= 1 and room >= MIN_THUMB
+
+		track.Visible = scrollable
+
+		if up and down then
+			up.Visible = scrollable and position >= 1
+			down.Visible = scrollable and position <= max - 1
+		end
+
+		if not scrollable then
+			return
+		end
+
+		local size = math.clamp(math.round(room * view / canvas), MIN_THUMB, room)
+		local offset = math.round((room - size) * math.clamp(position / max, 0, 1))
+
+		thumb.Size = UDim2.fromOffset(WIDTH - 2, size)
+		thumb.Position = UDim2.fromOffset(1, 1 + offset)
+	end
+
+	library:Connect(frame:GetPropertyChangedSignal("CanvasPosition"), update)
+	library:Connect(frame:GetPropertyChangedSignal("AbsoluteCanvasSize"), update)
+	library:Connect(frame:GetPropertyChangedSignal("AbsoluteWindowSize"), update)
+	library:Connect(holder:GetPropertyChangedSignal("AbsoluteSize"), update)
+
+	library:Connect(thumb.MouseButton1Down, function()
+		local startMouse = Util.mouse().Y
+		local startCanvas = frame.CanvasPosition.Y
+
+		Util.drag(library, function(mouse: Vector2)
+			local room = holder.AbsoluteSize.Y - 2 - thumb.AbsoluteSize.Y
+			if room <= 0 then
+				return
+			end
+
+			Scroll.to(frame, startCanvas + (mouse.Y - startMouse) * limit(frame) / room)
+		end)
+	end)
+
+	library:Connect(track.MouseButton1Down, function()
+		local page = frame.AbsoluteWindowSize.Y * 0.8
+		local above = Util.mouse().Y < thumb.AbsolutePosition.Y
+
+		Scroll.by(frame, if above then -page else page)
+	end)
+
+	if up and down then
+		library:Connect(up.Activated, function()
+			Scroll.by(frame, -STEP)
+		end)
+
+		library:Connect(down.Activated, function()
+			Scroll.by(frame, STEP)
+		end)
+	end
+
+	update()
+	return update
+end
+
+return Scroll
+end
+
+__modules["Packages/Sense/Search"] = function()
+-- Search
+-- The magnifier at the bottom of the tab column: finds any setting, opens its tab and highlights it.
+-- Container: ReplicatedStorage.Sense
+
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local Icons = require("Packages/Sense/Icons")
+local Scroll = require("Packages/Sense/Scroll")
+local Theme = require("Packages/Sense/Theme")
+local Util = require("Packages/Sense/Util")
+
+local BUTTON_HEIGHT = 34
+local BUTTON_ICON = 18
+local FIELD_ICON = 12
+local FIELD_HEIGHT = 22
+local RESULT_HEIGHT = 20
+local MAX_RESULTS = 10
+local MARGIN = 8
+local INSET = 20
+local HOVER_COLOR = Color3.fromRGB(150, 150, 150)
+local PULSE_TIME = 0.3
+local HOLD_TIME = 1.2
+local FADE_TIME = 0.8
+
+local ESCAPES = {
+	["<"] = "&lt;",
+	[">"] = "&gt;",
+	["&"] = "&amp;",
+	['"'] = "&quot;",
+	["'"] = "&apos;",
+}
+
+local create = Util.create
+
+local Search = {
+	Height = BUTTON_HEIGHT
+}
+
+local function escape(text: string): string
+	return (string.gsub(text, "[<>&\"']", ESCAPES))
+end
+
+local function words(query: string): {string}
+	local list = {}
+
+	for word in string.gmatch(string.lower(query), "%S+") do
+		table.insert(list, word)
+	end
+
+	return list
+end
+
+local function shown(entry: any): boolean
+	local element = entry.Element
+	if element and element.Type == "Label" then
+		return element.Addons ~= nil and #element.Addons > 0
+	end
+
+	return true
+end
+
+local function where(entry: any): string
+	if entry.Groupbox and entry.Row ~= entry.Groupbox.Holder then
+		return entry.Tab.Name .. " / " .. entry.Groupbox.Name
+	end
+
+	return entry.Tab.Name
+end
+
+local function find(library: any, query: {string}): {any}
+	local results = {}
+	if #query == 0 then
+		return results
+	end
+
+	for order, entry in library._search do
+		if not shown(entry) then
+			continue
+		end
+
+		local text = string.lower(entry.Text)
+		local context = string.lower(where(entry))
+		local score = 0
+		local matched = true
+
+		for _, word in query do
+			local at = string.find(text, word, 1, true)
+
+			if at == 1 then
+				score += 3
+			elseif at and string.sub(text, at - 1, at - 1) == " " then
+				score += 2
+			elseif at then
+				score += 1
+			elseif not string.find(context, word, 1, true) then
+				matched = false
+				break
+			end
+		end
+
+		if matched then
+			table.insert(results, {
+				Entry = entry,
+				Score = score,
+				Order = order,
+			})
+		end
+	end
+
+	table.sort(results, function(a, b)
+		if a.Score ~= b.Score then
+			return a.Score > b.Score
+		end
+
+		return a.Order < b.Order
+	end)
+
+	return results
+end
+
+local function mark(text: string, query: {string}): string
+	local lower = string.lower(text)
+
+	for _, word in query do
+		local first, last = string.find(lower, word, 1, true)
+
+		if first then
+			return escape(string.sub(text, 1, first - 1))
+				.. `<font color="#{Theme.Accent:ToHex()}">`
+				.. escape(string.sub(text, first, last))
+				.. "</font>"
+				.. escape(string.sub(text, last + 1))
+		end
+	end
+
+	return escape(text)
+end
+
+function Search.flash(target: GuiObject, outline: boolean)
+	local glow = create("Frame", {
+		Name = "SearchHighlight",
+		Position = if outline then UDim2.fromOffset(0, 0) else UDim2.fromOffset(-4, -3),
+		Size = if outline then UDim2.fromScale(1, 1) else UDim2.new(1, 8, 1, 6),
+		BackgroundColor3 = Theme.Accent,
+		BackgroundTransparency = if outline then 1 else 0.55,
+		ZIndex = if outline then 3 else 0,
+		Parent = target,
+	})
+
+	local stroke = create("UIStroke", {
+		Color = Theme.Accent,
+		Transparency = 0,
+		Parent = glow,
+	})
+
+	if not outline then
+		Util.tween(glow, PULSE_TIME, {
+			BackgroundTransparency = 0.82
+		})
+	end
+
+	task.delay(HOLD_TIME, function()
+		if not glow.Parent then
+			return
+		end
+
+		Util.tween(glow, FADE_TIME, {
+			BackgroundTransparency = 1
+		})
+
+		Util.tween(stroke, FADE_TIME, {
+			Transparency = 1
+		})
+
+		task.delay(FADE_TIME, function()
+			glow:Destroy()
+		end)
+	end)
+end
+
+function Search.reveal(window: any, entry: any)
+	window:SelectTab(entry.Tab)
+
+	local row = entry.Row
+	if not row then
+		return
+	end
+
+	task.spawn(function()
+		for _ = 1, 3 do
+			RunService.RenderStepped:Wait()
+		end
+
+		if window.Library.Unloaded or not row.Parent then
+			return
+		end
+
+		local groupbox = entry.Groupbox
+		local holder = groupbox.Holder
+
+		if row ~= holder then
+			Scroll.reveal(groupbox.Body, row)
+		end
+
+		local column = holder.Parent
+		if column and column:IsA("ScrollingFrame") then
+			Scroll.reveal(column, holder)
+		end
+
+		Search.flash(row, row == holder)
+	end)
+end
+
+function Search.attach(window: any, column: Frame, inner: Frame, left: number, top: number, bottom: number)
+	local library = window.Library
+
+	local button = create("TextButton", {
+		Name = "Search",
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 0, 1, -bottom),
+		Size = UDim2.new(1, -1, 0, BUTTON_HEIGHT),
+		BackgroundTransparency = 1,
+		Text = "",
+		ZIndex = 2,
+		Parent = column,
+	})
+
+	local icon = Icons.create(library, "search", Theme.TextDark)
+	icon.SetSize(BUTTON_ICON)
+	icon.Object.Parent = button
+
+	local panel = create("Frame", {
+		Name = "SearchPanel",
+		Position = UDim2.fromOffset(left + INSET, top + MARGIN),
+		Size = UDim2.new(1, -(left + INSET * 2), 0, 0),
+		BackgroundColor3 = Theme.Outline,
+		Visible = false,
+		ZIndex = 20,
+		Parent = inner,
+	})
+	local border = Util.inset(panel, 1, Theme.BorderLight)
+	local body = Util.inset(border, 1, Theme.Groupbox)
+
+	local field = create("Frame", {
+		Position = UDim2.fromOffset(MARGIN, MARGIN),
+		Size = UDim2.new(1, -MARGIN * 2, 0, FIELD_HEIGHT),
+		BackgroundColor3 = Theme.Outline,
+		Parent = body,
+	})
+	local face = Util.inset(field, 1, Theme.ControlTop)
+	Util.gradient(face, Theme.ControlTop, Theme.ControlBottom)
+
+	local glass = Icons.create(library, "search", Theme.TextDark)
+	glass.SetSize(FIELD_ICON)
+	glass.Object.AnchorPoint = Vector2.new(0.5, 0.5)
+	glass.Object.Position = UDim2.new(0, 12, 0.5, 0)
+	glass.Object.Parent = face
+
+	local input = create("TextBox", {
+		Position = UDim2.fromOffset(24, 0),
+		Size = UDim2.new(1, -32, 1, 0),
+		BackgroundTransparency = 1,
+		ClearTextOnFocus = false,
+		FontFace = Theme.Font,
+		TextSize = Theme.TextSize,
+		TextColor3 = Theme.Text,
+		PlaceholderColor3 = Theme.TextDark,
+		PlaceholderText = "Search settings",
+		Text = "",
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ClipsDescendants = true,
+		Parent = face,
+	})
+
+	local listTop = MARGIN + FIELD_HEIGHT + 6
+
+	local list = create("Frame", {
+		Position = UDim2.fromOffset(MARGIN, listTop),
+		Size = UDim2.new(1, -MARGIN * 2, 0, 0),
+		BackgroundTransparency = 1,
+		Parent = body,
+	}, {
+		create("UIListLayout", {
+			SortOrder = Enum.SortOrder.LayoutOrder
+		}),
+	})
+
+	local empty = Util.label({
+		Position = UDim2.fromOffset(MARGIN + 6, listTop),
+		Size = UDim2.new(1, -(MARGIN + 6) * 2, 0, RESULT_HEIGHT),
+		Text = "No matches",
+		TextColor3 = Theme.TextDark,
+		Visible = false,
+		Parent = body,
+	})
+
+	local results = {}
+	local selected = 1
+	local hovered = false
+	local rows = {}
+
+	local function paint()
+		for index, row in rows do
+			row.Button.BackgroundColor3 = if index == selected then Theme.Popup else Theme.Groupbox
+		end
+	end
+
+	local function pick(index: number)
+		local result = results[index]
+		if not result then
+			return
+		end
+
+		library:ClosePopup()
+		Search.reveal(window, result.Entry)
+	end
+
+	for index = 1, MAX_RESULTS do
+		local row = create("TextButton", {
+			Name = "Result",
+			Size = UDim2.new(1, 0, 0, RESULT_HEIGHT),
+			BackgroundColor3 = Theme.Groupbox,
+			Text = "",
+			LayoutOrder = index,
+			Visible = false,
+			Parent = list,
+		})
+
+		local name = Util.label({
+			Position = UDim2.fromOffset(6, 0),
+			Size = UDim2.new(0.6, -6, 1, 0),
+			RichText = true,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Parent = row,
+		})
+
+		local path = Util.label({
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, -6, 0, 0),
+			Size = UDim2.new(0.4, -6, 1, 0),
+			TextColor3 = Theme.TextDark,
+			TextXAlignment = Enum.TextXAlignment.Right,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Parent = row,
+		})
+
+		rows[index] = {
+			Button = row,
+			Name = name,
+			Path = path,
+		}
+
+		library:Connect(row.MouseEnter, function()
+			selected = index
+			paint()
+		end)
+
+		library:Connect(row.Activated, function()
+			pick(index)
+		end)
+	end
+
+	local function refresh()
+		local query = words(input.Text)
+		results = find(library, query)
+		selected = 1
+
+		local count = math.min(#results, MAX_RESULTS)
+		for index, row in rows do
+			local result = results[index]
+			row.Button.Visible = index <= count
+
+			if result and index <= count then
+				row.Name.Text = mark(result.Entry.Text, query)
+				row.Path.Text = where(result.Entry)
+			end
+		end
+
+		empty.Visible = #query > 0 and count == 0
+
+		local height = if count > 0 then count * RESULT_HEIGHT + 6 elseif empty.Visible then RESULT_HEIGHT + 6 else 0
+		list.Size = UDim2.new(1, -MARGIN * 2, 0, count * RESULT_HEIGHT)
+		panel.Size = UDim2.new(1, -(left + INSET * 2), 0, 4 + MARGIN * 2 + FIELD_HEIGHT + height)
+
+		paint()
+	end
+
+	local function recolor()
+		icon.SetColor(if panel.Visible then Theme.Text elseif hovered then HOVER_COLOR else Theme.TextDark)
+	end
+
+	library:Connect(input:GetPropertyChangedSignal("Text"), refresh)
+
+	library:Connect(input.FocusLost, function(enterPressed: boolean)
+		if enterPressed and panel.Visible then
+			pick(selected)
+		end
+	end)
+
+	library:Connect(UserInputService.InputBegan, function(key: InputObject)
+		if not input:IsFocused() then
+			return
+		end
+
+		local count = math.min(#results, MAX_RESULTS)
+		if count == 0 then
+			return
+		end
+
+		if key.KeyCode == Enum.KeyCode.Down then
+			selected = selected % count + 1
+			paint()
+		elseif key.KeyCode == Enum.KeyCode.Up then
+			selected = (selected - 2) % count + 1
+			paint()
+		end
+	end)
+
+	library:Connect(button.Activated, function()
+		if library:IsPopupOpen(panel) then
+			library:ClosePopup()
+			return
+		end
+
+		library:OpenPopup(panel, button)
+		refresh()
+		input:CaptureFocus()
+	end)
+
+	library:Connect(button.MouseEnter, function()
+		hovered = true
+		recolor()
+	end)
+
+	library:Connect(button.MouseLeave, function()
+		hovered = false
+		recolor()
+	end)
+
+	library:Connect(panel:GetPropertyChangedSignal("Visible"), recolor)
+end
+
+return Search
+end
+
 __modules["Packages/Sense/Tab"] = function()
 -- Tab
 -- A button in the tab column plus its page of two scrolling columns.
@@ -8402,6 +9769,13 @@ local Util = require("Packages/Sense/Util")
 local TAB_HEIGHT = 54
 local HOVER_COLOR = Color3.fromRGB(150, 150, 150)
 local SCROLL_INSET = 10
+local COLUMN_TOP = 20 - SCROLL_INSET
+local COLUMN_BOTTOM = 16 - SCROLL_INSET
+local GAP = 18
+local MIN_BOX = 90
+local ICON_RATIO = 0.45
+local MIN_ICON = 20
+local MAX_ICON = 42
 
 local create = Util.create
 
@@ -8415,7 +9789,6 @@ local function createColumn(page: Instance, isLeft: boolean): ScrollingFrame
 		Size = UDim2.new(0.5, 0, 1, -SCROLL_INSET * 2),
 		BackgroundTransparency = 1,
 		CanvasSize = UDim2.fromOffset(0, 0),
-		AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		ScrollingDirection = Enum.ScrollingDirection.Y,
 		ScrollBarThickness = 2,
 		ScrollBarImageColor3 = Theme.WindowBorderLight,
@@ -8423,11 +9796,60 @@ local function createColumn(page: Instance, isLeft: boolean): ScrollingFrame
 	}, {
 		create("UIListLayout", {
 			SortOrder = Enum.SortOrder.LayoutOrder,
-			Padding = UDim.new(0, 18)
+			Padding = UDim.new(0, GAP)
 		}),
 	})
-	Util.padding(column, 20 - SCROLL_INSET, if isLeft then 10 else 20, 16 - SCROLL_INSET, if isLeft then 20 else 10)
+	Util.padding(column, COLUMN_TOP, if isLeft then 10 else 20, COLUMN_BOTTOM, if isLeft then 20 else 10)
 	return column
+end
+
+local function layoutColumn(column: ScrollingFrame, boxes: {any})
+	local count = #boxes
+	if count == 0 then
+		return
+	end
+
+	local available = column.AbsoluteSize.Y - COLUMN_TOP - COLUMN_BOTTOM - GAP * (count - 1)
+	if available <= 0 then
+		return
+	end
+
+	local natural = {}
+	local total = 0
+	for index, box in boxes do
+		natural[index] = box:GetHeight()
+		total += natural[index]
+	end
+
+	local cap = math.huge
+	if total > available then
+		local sorted = table.clone(natural)
+		table.sort(sorted)
+
+		local remaining = available
+		for index, height in sorted do
+			local share = remaining / (count - index + 1)
+			if height > share then
+				cap = math.max(math.floor(share), MIN_BOX)
+				break
+			end
+
+			remaining -= height
+		end
+	end
+
+	local used = 0
+	for index, box in boxes do
+		local height = math.min(natural[index], cap)
+		if index == count then
+			height = math.max(height, available - used)
+		end
+
+		box:SetHeight(height)
+		used += height
+	end
+
+	column.CanvasSize = UDim2.fromOffset(0, used + GAP * (count - 1) + COLUMN_TOP + COLUMN_BOTTOM)
 end
 
 function Tab.new(window: any, options: Types.TabOptions): any
@@ -8436,6 +9858,11 @@ function Tab.new(window: any, options: Types.TabOptions): any
 	self.Library = window.Library
 	self.Name = options.Name
 	self.Selected = false
+	self.Boxes = {
+		Left = {},
+		Right = {},
+	}
+	self._queued = false
 
 	local button = create("TextButton", {
 		Name = options.Name,
@@ -8476,15 +9903,14 @@ function Tab.new(window: any, options: Types.TabOptions): any
 		Parent = button,
 	})
 
+	self.SetSize = function() end
+
 	local icon = options.Icon
 	if icon and Icons.has(icon) then
-		local holder = Icons.render(icon, Theme.TextDark)
-		holder.AnchorPoint = Vector2.new(0.5, 0.5)
-		holder.Position = UDim2.fromScale(0.5, 0.5)
-		holder.Parent = button
-		self.SetColor = function(color: Color3)
-			Icons.setColor(holder, color)
-		end
+		local view = Icons.create(window.Library, icon, Theme.TextDark)
+		view.Object.Parent = button
+		self.SetColor = view.SetColor
+		self.SetSize = view.SetSize
 	elseif icon and string.find(icon, "rbxasset", 1, true) then
 		local image = create("ImageLabel", {
 			AnchorPoint = Vector2.new(0.5, 0.5),
@@ -8497,6 +9923,9 @@ function Tab.new(window: any, options: Types.TabOptions): any
 		})
 		self.SetColor = function(color: Color3)
 			image.ImageColor3 = color
+		end
+		self.SetSize = function(pixels: number)
+			image.Size = UDim2.fromOffset(pixels, pixels)
 		end
 	else
 		if icon then
@@ -8527,6 +9956,17 @@ function Tab.new(window: any, options: Types.TabOptions): any
 	self.Page = page
 	self.Left = createColumn(page, true)
 	self.Right = createColumn(page, false)
+
+	for _, column in {self.Left, self.Right} do
+		window.Library:Connect(column:GetPropertyChangedSignal("AbsoluteSize"), function()
+			self:Relayout()
+		end)
+	end
+
+	table.insert(window.Library._search, {
+		Text = options.Name,
+		Tab = self,
+	})
 
 	window.Library:Connect(button.Activated, function()
 		window:SelectTab(self)
@@ -8561,6 +10001,36 @@ function Tab.SetSelected(self: any, selected: boolean)
 
 	self.SetColor(if selected then Theme.Text else Theme.TextDark)
 	self.Page.Parent = if selected then self.Window.Pages else nil
+
+	if selected then
+		self:Relayout()
+	end
+end
+
+function Tab.SetHeight(self: any, height: number, top: number)
+	self.Button.Size = UDim2.new(1, 0, 0, height)
+	self.SetSize(math.clamp(math.round(height * ICON_RATIO), MIN_ICON, MAX_ICON))
+
+	if self.Texture then
+		self.Texture.Position = UDim2.fromOffset(0, -(top % Texture.Size))
+	end
+end
+
+function Tab.Relayout(self: any)
+	if self._queued then
+		return
+	end
+	self._queued = true
+
+	task.defer(function()
+		self._queued = false
+		if self.Library.Unloaded then
+			return
+		end
+
+		layoutColumn(self.Left, self.Boxes.Left)
+		layoutColumn(self.Right, self.Boxes.Right)
+	end)
 end
 
 function Tab.AddGroupbox(self: any, options: Types.GroupboxOptions): any
@@ -8640,31 +10110,28 @@ local function chunk(kind: string, data: string): string
 	return string.pack(">I4", #data) .. kind .. data .. string.pack(">I4", crc32(kind .. data))
 end
 
-local function png(): string
-	local list = shades()
-	local rows = {}
+function Texture.encode(width: number, height: number, rows: {string}): string
+	local raw = "\0" .. table.concat(rows, "\0")
+	local blocks = {}
+	local position = 1
 
-	for y = 0, SIZE - 1 do
-		local row = {"\0"}
+	repeat
+		local piece = string.sub(raw, position, position + 65534)
+		position += #piece
 
-		for x = 1, SIZE do
-			local r, g, b = channels(list[y * SIZE + x])
-			table.insert(row, string.char(r, g, b, 255))
-		end
+		local final = if position > #raw then "\1" else "\0"
+		table.insert(blocks, final .. string.pack("<I2<I2", #piece, bit32.bxor(#piece, 0xFFFF)) .. piece)
+	until position > #raw
 
-		table.insert(rows, table.concat(row))
-	end
-
-	local raw = table.concat(rows)
-	local zlib = "\120\1\1" .. string.pack("<I2<I2", #raw, bit32.bxor(#raw, 0xFFFF)) .. raw .. string.pack(">I4", adler32(raw))
+	local zlib = "\120\1" .. table.concat(blocks) .. string.pack(">I4", adler32(raw))
 
 	return "\137PNG\r\n\26\n"
-		.. chunk("IHDR", string.pack(">I4>I4", SIZE, SIZE) .. "\8\6\0\0\0")
+		.. chunk("IHDR", string.pack(">I4>I4", width, height) .. "\8\6\0\0\0")
 		.. chunk("IDAT", zlib)
 		.. chunk("IEND", "")
 end
 
-local function fromFile(library: any): string?
+function Texture.asset(library: any, file: string, data: () -> string): string?
 	if not (writefile and getcustomasset) then
 		return nil
 	end
@@ -8674,10 +10141,28 @@ local function fromFile(library: any): string?
 		makefolder(folder)
 	end
 
-	local path = folder .. "/" .. FILE
-	writefile(path, png())
+	local path = folder .. "/" .. file
+	writefile(path, data())
 
 	return getcustomasset(path)
+end
+
+local function png(): string
+	local list = shades()
+	local rows = {}
+
+	for y = 0, SIZE - 1 do
+		local row = {}
+
+		for x = 1, SIZE do
+			local r, g, b = channels(list[y * SIZE + x])
+			table.insert(row, string.char(r, g, b, 255))
+		end
+
+		table.insert(rows, table.concat(row))
+	end
+
+	return Texture.encode(SIZE, SIZE, rows)
 end
 
 local function fromEditable(library: any): Content
@@ -8704,7 +10189,7 @@ local function fromEditable(library: any): Content
 end
 
 local function load(library: any): {[string]: any} | false
-	local ok, asset = pcall(fromFile, library)
+	local ok, asset = pcall(Texture.asset, library, FILE, png)
 	if ok and asset then
 		return {
 			Image = asset
@@ -8784,6 +10269,10 @@ local Theme = {
 	ButtonTop = Color3.fromRGB(36, 36, 36),
 	ButtonBottom = Color3.fromRGB(26, 26, 26),
 
+	-- Scrollbars
+	ScrollTrack = Color3.fromRGB(45, 45, 45),
+	ScrollThumb = Color3.fromRGB(65, 65, 65),
+
 	-- Text
 	Text = Color3.fromRGB(205, 205, 205),
 	TextDim = Color3.fromRGB(144, 144, 144),
@@ -8813,6 +10302,7 @@ export type WindowOptions = {
 	Size: Vector2?,
 	Position: UDim2?,
 	ToggleKey: Enum.KeyCode?,
+	Search: boolean?,
 }
 
 export type TabOptions = {
@@ -9011,8 +10501,8 @@ function Util.padding(parent: Instance, top: number, right: number, bottom: numb
 	})
 end
 
--- A tiny 5x3 downward arrow built from frames, so it stays pixel-crisp.
-function Util.arrow(parent: Instance, color: Color3): Frame
+-- A tiny 5x3 arrow built from frames, so it stays pixel-crisp. Points down unless `up` is true.
+function Util.arrow(parent: Instance, color: Color3, up: boolean?): Frame
 	local holder = Util.create("Frame", {
 		Size = UDim2.fromOffset(5, 3),
 		BackgroundTransparency = 1,
@@ -9021,7 +10511,7 @@ function Util.arrow(parent: Instance, color: Color3): Frame
 
 	for row = 0, 2 do
 		Util.create("Frame", {
-			Position = UDim2.fromOffset(row, row),
+			Position = UDim2.fromOffset(row, if up then 2 - row else row),
 			Size = UDim2.fromOffset(5 - row * 2, 1),
 			BackgroundColor3 = color,
 			Parent = holder,
@@ -9220,6 +10710,7 @@ __modules["Packages/Sense/Window"] = function()
 local UserInputService = game:GetService("UserInputService")
 
 ----- Dependencies -----
+local Search = require("Packages/Sense/Search")
 local Tab = require("Packages/Sense/Tab")
 local Texture = require("Packages/Sense/Texture")
 local Theme = require("Packages/Sense/Theme")
@@ -9232,6 +10723,9 @@ local MIN_SIZE = Vector2.new(480, 360)
 local TAB_WIDTH = 74
 local STRIP_HEIGHT = 2
 local TAB_PADDING = 10
+local BORDER_SIZE = 6
+local MIN_TAB = 36
+local MAX_TAB = 120
 local FADE_TIME = 0.15
 
 local create = Util.create
@@ -9267,6 +10761,7 @@ function Window.new(library: any, options: Types.WindowOptions): any
 	local light2 = Util.inset(mid, 3, Theme.WindowBorderLight)
 	local inner = Util.inset(light2, 1, Theme.Background)
 	inner.ClipsDescendants = true
+	self.Inner = inner
 
 	Texture.label(library, {
 		Name = "Texture",
@@ -9331,6 +10826,12 @@ function Window.new(library: any, options: Types.WindowOptions): any
 		}),
 	})
 
+	self.SearchHeight = 0
+	if options.Search ~= false then
+		Search.attach(self, column, inner, TAB_WIDTH, STRIP_HEIGHT, TAB_PADDING)
+		self.SearchHeight = Search.Height
+	end
+
 	-- Pages sit to the right of the tab column. Active so clicks on them never start a window drag.
 	local pages = create("Frame", {
 		Name = "Pages",
@@ -9384,6 +10885,10 @@ function Window.new(library: any, options: Types.WindowOptions): any
 		end)
 	end)
 
+	library:Connect(root:GetPropertyChangedSignal("Size"), function()
+		self:LayoutTabs()
+	end)
+
 	----- Toggle key -----
 	library:Connect(UserInputService.InputBegan, function(input: InputObject)
 		if input.KeyCode ~= self.ToggleKey or input.KeyCode == Enum.KeyCode.Unknown then
@@ -9403,12 +10908,32 @@ end
 function Window.AddTab(self: any, options: Types.TabOptions): any
 	local tab = Tab.new(self, options)
 	table.insert(self.Tabs, tab)
+	self:LayoutTabs()
 
 	if not self.SelectedTab then
 		self:SelectTab(tab)
 	end
 
 	return tab
+end
+
+function Window.LayoutTabs(self: any)
+	local count = #self.Tabs
+	if count == 0 then
+		return
+	end
+
+	local height = self.Root.Size.Y.Offset - BORDER_SIZE * 2 - STRIP_HEIGHT
+	local available = height - TAB_PADDING * 2 - self.SearchHeight
+	local each = math.clamp(math.floor(available / count), MIN_TAB, MAX_TAB)
+	local extra = if each < MAX_TAB and each * count < available then available - each * count else 0
+
+	local top = self.TabTop
+	for index, tab in self.Tabs do
+		local size = each + (if index <= extra then 1 else 0)
+		tab:SetHeight(size, top)
+		top += size
+	end
 end
 
 function Window.SelectTab(self: any, tab: any)
@@ -9526,6 +11051,8 @@ local Library = {
 	_popup = nil :: Popup?,
 	_watermark = nil :: any,
 	_texture = nil :: any,
+	_icons = {} :: {[string]: any},
+	_search = {} :: {any},
 	_trove = Trove.new(),
 }
 
@@ -9769,6 +11296,8 @@ function Library:Unload()
 	table.clear(self.Elements)
 
 	table.clear(self._external)
+	table.clear(self._icons)
+	table.clear(self._search)
 
 	self._popup = nil
 	self._watermark = nil
@@ -10615,7 +12144,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "0446d8f"
+	Id = "30d7b27"
 }
 end
 

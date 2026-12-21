@@ -1,5 +1,17 @@
 return {
 	{
+		Version = "2.2.0",
+		Date = "2026-12-20",
+		Changes = {
+			"ESP boxes (full or corners), box fill, box health bar and tracers",
+			"Players and NPCs have separate ESP settings and show toggles",
+			"ESP preview of how a player or NPC will look",
+			"Search under the tabs: jumps to a setting and flashes it",
+			"Tabs fill the column, icons scale with the tab count",
+			"Gamesense scrollbars inside groupboxes with clickable arrows"
+		}
+	},
+	{
 		Version = "2.1.1",
 		Date = "2026-12-20",
 		Changes = {

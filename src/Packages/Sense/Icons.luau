@@ -2,9 +2,10 @@
 -- Built-in tab icons, drawn from plain frames so they need no uploaded images and can be recoloured.
 -- Each icon is 28 rows of 28 digits; a digit is that pixel's opacity from 0 (empty) to 4 (solid).
 -- Use one with window:AddTab({Name = "World", Icon = "globe"}).
--- Names: crosshair, eye, globe, gear, user, sliders, bolt, list, shield
+-- Names: crosshair, eye, globe, gear, user, sliders, bolt, list, shield, search
 -- Container: ReplicatedStorage.Sense
 
+local Texture = require(script.Parent.Texture)
 local Util = require(script.Parent.Util)
 
 local MAX_LEVEL = 4
@@ -284,6 +285,36 @@ Icons.Data = {
 		"0000000000000000000000000000",
 		"0000000000000000000000000000",
 	},
+	search = {
+		"0000000000000000000000000000",
+		"0000000000000000000000000000",
+		"0000000000111000000000000000",
+		"0000000134444431000000000000",
+		"0000003444444444300000000000",
+		"0000034432101234430000000000",
+		"0000344200000002443000000000",
+		"0001442000000000244100000000",
+		"0003430000000000034300000000",
+		"0004420000000000024400000000",
+		"0014410000000000014410000000",
+		"0014400000000000004410000000",
+		"0014410000000000014410000000",
+		"0004420000000000024400000000",
+		"0003430000000000034300000000",
+		"0001442000000000244100000000",
+		"0000344200000002444000000000",
+		"0000034432101234444300000000",
+		"0000003444444444444430000000",
+		"0000000134444431034443000000",
+		"0000000000111000003444300000",
+		"0000000000000000000344430000",
+		"0000000000000000000034443000",
+		"0000000000000000000003444100",
+		"0000000000000000000000344000",
+		"0000000000000000000000010000",
+		"0000000000000000000000000000",
+		"0000000000000000000000000000",
+	},
 } :: {[string]: {string}}
 
 function Icons.has(name: string): boolean
@@ -330,6 +361,86 @@ function Icons.setColor(holder: Frame, color: Color3)
 			pixel.BackgroundColor3 = color
 		end
 	end
+end
+
+local function png(name: string): string
+	local data = Icons.Data[name]
+	local rows = {}
+
+	for y = 1, Icons.Size do
+		local source = data[y] or ""
+		local row = {}
+
+		for x = 1, Icons.Size do
+			local level = math.clamp((string.byte(source, x) or 48) - 48, 0, MAX_LEVEL)
+			table.insert(row, string.char(255, 255, 255, math.round(level / MAX_LEVEL * 255)))
+		end
+
+		table.insert(rows, table.concat(row))
+	end
+
+	return Texture.encode(Icons.Size, Icons.Size, rows)
+end
+
+function Icons.image(library: any, name: string): string?
+	local cache = library._icons
+	if cache[name] == nil then
+		local ok, asset = pcall(Texture.asset, library, `icon-{name}.png`, function()
+			return png(name)
+		end)
+
+		cache[name] = if ok and asset then asset else false
+	end
+
+	return cache[name] or nil
+end
+
+function Icons.create(library: any, name: string, color: Color3): {[string]: any}
+	local asset = Icons.image(library, name)
+
+	if asset then
+		local image = Util.create("ImageLabel", {
+			Name = name,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(Icons.Size, Icons.Size),
+			BackgroundTransparency = 1,
+			Image = asset,
+			ImageColor3 = color,
+		})
+
+		return {
+			Object = image,
+
+			SetColor = function(value: Color3)
+				image.ImageColor3 = value
+			end,
+
+			SetSize = function(pixels: number)
+				image.Size = UDim2.fromOffset(pixels, pixels)
+			end,
+		}
+	end
+
+	local holder = Icons.render(name, color)
+	holder.AnchorPoint = Vector2.new(0.5, 0.5)
+	holder.Position = UDim2.fromScale(0.5, 0.5)
+
+	local scale = Util.create("UIScale", {
+		Parent = holder
+	})
+
+	return {
+		Object = holder,
+
+		SetColor = function(value: Color3)
+			Icons.setColor(holder, value)
+		end,
+
+		SetSize = function(pixels: number)
+			scale.Scale = pixels / Icons.Size
+		end,
+	}
 end
 
 return Icons

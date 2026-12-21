@@ -6,6 +6,7 @@
 local UserInputService = game:GetService("UserInputService")
 
 ----- Dependencies -----
+local Search = require(script.Parent.Search)
 local Tab = require(script.Parent.Tab)
 local Texture = require(script.Parent.Texture)
 local Theme = require(script.Parent.Theme)
@@ -18,6 +19,9 @@ local MIN_SIZE = Vector2.new(480, 360)
 local TAB_WIDTH = 74
 local STRIP_HEIGHT = 2
 local TAB_PADDING = 10
+local BORDER_SIZE = 6
+local MIN_TAB = 36
+local MAX_TAB = 120
 local FADE_TIME = 0.15
 
 local create = Util.create
@@ -53,6 +57,7 @@ function Window.new(library: any, options: Types.WindowOptions): any
 	local light2 = Util.inset(mid, 3, Theme.WindowBorderLight)
 	local inner = Util.inset(light2, 1, Theme.Background)
 	inner.ClipsDescendants = true
+	self.Inner = inner
 
 	Texture.label(library, {
 		Name = "Texture",
@@ -117,6 +122,12 @@ function Window.new(library: any, options: Types.WindowOptions): any
 		}),
 	})
 
+	self.SearchHeight = 0
+	if options.Search ~= false then
+		Search.attach(self, column, inner, TAB_WIDTH, STRIP_HEIGHT, TAB_PADDING)
+		self.SearchHeight = Search.Height
+	end
+
 	-- Pages sit to the right of the tab column. Active so clicks on them never start a window drag.
 	local pages = create("Frame", {
 		Name = "Pages",
@@ -170,6 +181,10 @@ function Window.new(library: any, options: Types.WindowOptions): any
 		end)
 	end)
 
+	library:Connect(root:GetPropertyChangedSignal("Size"), function()
+		self:LayoutTabs()
+	end)
+
 	----- Toggle key -----
 	library:Connect(UserInputService.InputBegan, function(input: InputObject)
 		if input.KeyCode ~= self.ToggleKey or input.KeyCode == Enum.KeyCode.Unknown then
@@ -189,12 +204,32 @@ end
 function Window.AddTab(self: any, options: Types.TabOptions): any
 	local tab = Tab.new(self, options)
 	table.insert(self.Tabs, tab)
+	self:LayoutTabs()
 
 	if not self.SelectedTab then
 		self:SelectTab(tab)
 	end
 
 	return tab
+end
+
+function Window.LayoutTabs(self: any)
+	local count = #self.Tabs
+	if count == 0 then
+		return
+	end
+
+	local height = self.Root.Size.Y.Offset - BORDER_SIZE * 2 - STRIP_HEIGHT
+	local available = height - TAB_PADDING * 2 - self.SearchHeight
+	local each = math.clamp(math.floor(available / count), MIN_TAB, MAX_TAB)
+	local extra = if each < MAX_TAB and each * count < available then available - each * count else 0
+
+	local top = self.TabTop
+	for index, tab in self.Tabs do
+		local size = each + (if index <= extra then 1 else 0)
+		tab:SetHeight(size, top)
+		top += size
+	end
 end
 
 function Window.SelectTab(self: any, tab: any)

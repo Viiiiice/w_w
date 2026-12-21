@@ -29,6 +29,10 @@ local Theme = {
 	ButtonTop = Color3.fromRGB(36, 36, 36),
 	ButtonBottom = Color3.fromRGB(26, 26, 26),
 
+	-- Scrollbars
+	ScrollTrack = Color3.fromRGB(45, 45, 45),
+	ScrollThumb = Color3.fromRGB(65, 65, 65),
+
 	-- Text
 	Text = Color3.fromRGB(205, 205, 205),
 	TextDim = Color3.fromRGB(144, 144, 144),

@@ -11,30 +11,44 @@ local UPDATE_INTERVAL = 0.2
 local LOW_HEALTH = Color3.fromRGB(230, 60, 60)
 local BAR_BACK = Color3.fromRGB(15, 15, 15)
 
-local Esp = {
-	settings = {
-		enabled = false,
-		players = true,
-		npcs = false,
-		range = Config.Visuals.Range,
+local function group(enabled, color)
+	return {
+		enabled = enabled,
+		color = color,
 		names = true,
 		distance = true,
 		weapon = true,
 		health = true,
 		posture = true,
-		textSize = 13,
 		chams = false,
+		boxes = false,
+		boxStyle = "Full",
+		boxFill = false,
+		boxHealth = true,
+		tracers = false
+	}
+end
+
+local entries = {}
+
+local Esp = {
+	settings = {
+		enabled = false,
+		range = Config.Visuals.Range,
+		textSize = 13,
 		maxChams = Config.Visuals.MaxOutlines,
 		fill = 0.8,
 		demonColor = true,
+		tracerFrom = "Bottom",
+		players = group(true, Color3.fromRGB(150, 200, 60)),
+		npcs = group(false, Color3.fromRGB(230, 200, 90)),
 		colors = {
-			player = Color3.fromRGB(150, 200, 60),
-			npc = Color3.fromRGB(230, 200, 90),
 			demon = Color3.fromRGB(235, 70, 70),
 			health = Color3.fromRGB(90, 220, 110),
 			posture = Color3.fromRGB(240, 190, 60)
 		}
 	},
+	entries = entries,
 	count = 0
 }
 
@@ -42,7 +56,6 @@ local settings = Esp.settings
 local trove
 local enabledTrove
 local folder
-local entries = {}
 local pending = {}
 local elapsed = 0
 
@@ -74,7 +87,11 @@ local function colorFor(entry)
 		return settings.colors.demon
 	end
 
-	return entry.player and settings.colors.player or settings.colors.npc
+	return entry.opts.color
+end
+
+function Esp.healthColor(fraction)
+	return LOW_HEALTH:Lerp(settings.colors.health, math.clamp(fraction, 0, 1))
 end
 
 local function nameFor(model, player)
@@ -115,10 +132,10 @@ local function wanted(model)
 
 	local player = playerOf(model)
 	if player then
-		return player ~= LocalPlayer and settings.players
+		return player ~= LocalPlayer and settings.players.enabled
 	end
 
-	return settings.npcs
+	return settings.npcs.enabled
 end
 
 local function bar(parent, order, height)
@@ -171,17 +188,18 @@ local function updatePosture(entry)
 		return
 	end
 
-	entry.postureBar.Visible = settings.posture
+	entry.postureBar.Visible = entry.opts.posture
 	local max = p:IsA("DoubleConstrainedValue") and p.MaxValue or 100
 	setFill(entry.postureFill, max > 0 and p.Value / max or 0, settings.colors.posture)
 end
 
 local function updateInfo(entry)
+	local opts = entry.opts
 	local parts = {}
-	if settings.distance and entry.distance < math.huge then
+	if opts.distance and entry.distance < math.huge then
 		table.insert(parts, string.format("%dm", entry.distance))
 	end
-	if settings.weapon then
+	if opts.weapon then
 		local weapon = weaponFor(entry.model)
 		if weapon then
 			table.insert(parts, weapon)
@@ -196,12 +214,15 @@ local function updateInfo(entry)
 end
 
 local function style(entry)
+	local opts = entry.opts
 	local color = colorFor(entry)
+	entry.color = color
 	entry.name.Text = nameFor(entry.model, entry.player)
 	entry.name.TextColor3 = color
-	entry.name.Visible = settings.names
-	entry.healthBar.Visible = settings.health
+	entry.name.Visible = opts.names
+	entry.healthBar.Visible = opts.health
 	entry.gui.MaxDistance = settings.range
+	entry.gui.Enabled = opts.names or opts.distance or opts.weapon or opts.health or opts.posture
 	for _, label in { entry.name, entry.info } do
 		label.TextSize = settings.textSize
 		label.Size = UDim2.new(1, 0, 0, settings.textSize + 2)
@@ -277,10 +298,13 @@ local function addEntry(model)
 		Parent = gui
 	})
 
+	local player = playerOf(model)
 	local entry = {
 		model = model,
-		player = playerOf(model),
+		player = player,
+		opts = player and settings.players or settings.npcs,
 		humanoid = humanoid,
+		head = head,
 		root = root,
 		gui = gui,
 		trove = entryTrove,
@@ -359,15 +383,11 @@ local function step(dt)
 		end
 		entry.distance = distance
 
-		if settings.chams and inRange then
+		if entry.opts.chams and inRange then
 			table.insert(near, entry)
 		elseif entry.highlight and entry.highlight.Enabled then
 			entry.highlight.Enabled = false
 		end
-	end
-
-	if not settings.chams then
-		return
 	end
 
 	table.sort(near, function(a, b)

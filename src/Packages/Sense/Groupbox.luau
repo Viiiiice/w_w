@@ -9,27 +9,22 @@ local Label = require(Elements.Label)
 local Slider = require(Elements.Slider)
 local Textbox = require(Elements.Textbox)
 local Toggle = require(Elements.Toggle)
+local Base = require(Elements.Base)
 
+local Scroll = require(script.Parent.Scroll)
 local Theme = require(script.Parent.Theme)
 local Types = require(script.Parent.Types)
 local Util = require(script.Parent.Util)
+
+local PADDING_TOP = 16
+local PADDING_BOTTOM = 14
+local BORDER = 2
+local CLIP = 6
 
 local create = Util.create
 
 local Groupbox = {}
 Groupbox.__index = Groupbox
-
--- A full-width frame that grows with its content and pads it by `pad` pixels.
-local function autoFrame(parent: Instance, color: Color3, pad: number): Frame
-	local frame = create("Frame", {
-		Size = UDim2.fromScale(1, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundColor3 = color,
-		Parent = parent,
-	})
-	Util.padding(frame, pad, pad, pad, pad)
-	return frame
-end
 
 function Groupbox.new(tab: any, options: Types.GroupboxOptions): any
 	local self: any = setmetatable({}, Groupbox)
@@ -39,39 +34,42 @@ function Groupbox.new(tab: any, options: Types.GroupboxOptions): any
 	self.Name = options.Name
 	self._order = 0
 
-	local column = if options.Side == "Right" then tab.Right else tab.Left
-	local count = 0
-	for _, child in column:GetChildren() do
-		if child:IsA("Frame") then
-			count += 1
-		end
-	end
+	local side = if options.Side == "Right" then "Right" else "Left"
+	local list = tab.Boxes[side]
 
 	local holder = create("Frame", {
 		Name = options.Name,
-		Size = UDim2.fromScale(1, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundTransparency = 1,
-		LayoutOrder = count + 1,
-		Parent = column,
+		Size = UDim2.new(1, 0, 0, 60),
+		BackgroundColor3 = Theme.BorderDark,
+		LayoutOrder = #list + 1,
+		Parent = tab[side],
 	})
+	self.Holder = holder
 
-	-- Dark outer border, light inner border, then the body.
-	local outer = autoFrame(holder, Theme.BorderDark, 1)
-	local border = autoFrame(outer, Theme.BorderLight, 1)
-	local body = create("Frame", {
+	local border = Util.inset(holder, 1, Theme.BorderLight)
+	local inner = Util.inset(border, 1, Theme.Groupbox)
+
+	local body = create("ScrollingFrame", {
 		Name = "Body",
-		Size = UDim2.fromScale(1, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundColor3 = Theme.Groupbox,
-		Parent = border,
-	}, {
-		create("UIListLayout", {
-			SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6)
-		}),
+		Position = UDim2.fromOffset(0, CLIP),
+		Size = UDim2.new(1, 0, 1, -CLIP),
+		BackgroundTransparency = 1,
+		CanvasSize = UDim2.fromOffset(0, 0),
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+		ScrollBarThickness = 0,
+		Parent = inner,
 	})
-	Util.padding(body, 16, 10, 14, 10)
+	Util.padding(body, PADDING_TOP - CLIP, 10, PADDING_BOTTOM, 10)
 	self.Body = body
+
+	local layout = create("UIListLayout", {
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Padding = UDim.new(0, 6),
+		Parent = body,
+	})
+	self.Layout = layout
+
+	Scroll.attach(self.Library, body, inner, true)
 
 	local cut = create("Frame", {
 		Name = "Title",
@@ -92,46 +90,86 @@ function Groupbox.new(tab: any, options: Types.GroupboxOptions): any
 		Parent = cut,
 	})
 
+	self.Library:Connect(layout:GetPropertyChangedSignal("AbsoluteContentSize"), function()
+		body.CanvasSize = UDim2.fromOffset(0, math.ceil(layout.AbsoluteContentSize.Y) + PADDING_TOP - CLIP + PADDING_BOTTOM)
+		tab:Relayout()
+	end)
+
+	table.insert(list, self)
+	table.insert(self.Library._search, {
+		Text = options.Name,
+		Tab = tab,
+		Groupbox = self,
+		Row = holder,
+	})
+
+	tab:Relayout()
 	return self
 end
 
+function Groupbox.GetHeight(self: any): number
+	return BORDER * 2 + PADDING_TOP + PADDING_BOTTOM + math.ceil(self.Layout.AbsoluteContentSize.Y)
+end
+
+function Groupbox.SetHeight(self: any, height: number)
+	self.Holder.Size = UDim2.new(1, 0, 0, height)
+end
+
+function Groupbox._index(self: any, text: string?, element: any): any
+	if text and text ~= "" then
+		table.insert(self.Library._search, {
+			Text = text,
+			Tab = self.Tab,
+			Groupbox = self,
+			Row = self._lastRow,
+			Element = element,
+		})
+	end
+
+	return element
+end
+
 function Groupbox.AddToggle(self: any, options: Types.ToggleOptions): any
-	return Toggle(self, options)
+	return self:_index(options.Text, Toggle(self, options))
 end
 
 function Groupbox.AddSlider(self: any, options: Types.SliderOptions): any
-	return Slider(self, options)
+	return self:_index(options.Text, Slider(self, options))
 end
 
 function Groupbox.AddDropdown(self: any, options: Types.DropdownOptions): any
-	return Dropdown(self, options)
+	return self:_index(options.Text, Dropdown(self, options))
 end
 
 function Groupbox.AddButton(self: any, options: Types.ButtonOptions): any
-	return Button(self, options)
+	return self:_index(options.Text, Button(self, options))
 end
 
 function Groupbox.AddTextbox(self: any, options: Types.TextboxOptions): any
-	return Textbox(self, options)
+	return self:_index(options.Text, Textbox(self, options))
 end
 
 function Groupbox.AddLabel(self: any, options: Types.LabelOptions): any
-	return Label(self, options)
+	return self:_index(options.Text, Label(self, options))
+end
+
+function Groupbox.AddFrame(self: any, height: number): Frame
+	return Base.row(self, height)
 end
 
 function Groupbox.AddKeybind(self: any, options: Types.KeybindOptions): any
-	local label = Label(self, {
+	local label = self:_index(options.Text or "Keybind", Label(self, {
 		Text = options.Text or "Keybind"
-	})
+	}))
 
 	label:AddKeybind(options)
 	return label.Addons[#label.Addons]
 end
 
 function Groupbox.AddColorPicker(self: any, options: Types.ColorPickerOptions): any
-	local label = Label(self, {
+	local label = self:_index(options.Text or "Color", Label(self, {
 		Text = options.Text or "Color"
-	})
+	}))
 	label:AddColorPicker(options)
 
 	return label.Addons[#label.Addons]

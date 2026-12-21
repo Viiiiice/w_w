@@ -3,6 +3,7 @@
 -- Container: ReplicatedStorage.Sense.Elements
 
 local Base = require(script.Parent.Base)
+local Scroll = require(script.Parent.Parent.Scroll)
 local Theme = require(script.Parent.Parent.Theme)
 local Types = require(script.Parent.Parent.Types)
 local Util = require(script.Parent.Parent.Util)
@@ -77,21 +78,21 @@ return function(groupbox: any, options: Types.DropdownOptions): any
 		Visible = false,
 		Parent = library.Overlay,
 	})
+	local inner = Util.inset(popup, 1, Theme.Popup)
 	local list = create("ScrollingFrame", {
-		Position = UDim2.fromOffset(1, 1),
-		Size = UDim2.new(1, -2, 1, -2),
-		BackgroundColor3 = Theme.Popup,
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
 		CanvasSize = UDim2.fromOffset(0, 0),
 		AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		ScrollingDirection = Enum.ScrollingDirection.Y,
-		ScrollBarThickness = 2,
-		ScrollBarImageColor3 = Theme.TextDark,
-		Parent = popup,
+		ScrollBarThickness = 0,
+		Parent = inner,
 	}, {
 		create("UIListLayout", {
 			SortOrder = Enum.SortOrder.LayoutOrder
 		}),
 	})
+	Scroll.attach(library, list, inner, false)
 
 	local function isSelected(option: string): boolean
 		if multi then

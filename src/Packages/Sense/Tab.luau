@@ -12,6 +12,13 @@ local Util = require(script.Parent.Util)
 local TAB_HEIGHT = 54
 local HOVER_COLOR = Color3.fromRGB(150, 150, 150)
 local SCROLL_INSET = 10
+local COLUMN_TOP = 20 - SCROLL_INSET
+local COLUMN_BOTTOM = 16 - SCROLL_INSET
+local GAP = 18
+local MIN_BOX = 90
+local ICON_RATIO = 0.45
+local MIN_ICON = 20
+local MAX_ICON = 42
 
 local create = Util.create
 
@@ -25,7 +32,6 @@ local function createColumn(page: Instance, isLeft: boolean): ScrollingFrame
 		Size = UDim2.new(0.5, 0, 1, -SCROLL_INSET * 2),
 		BackgroundTransparency = 1,
 		CanvasSize = UDim2.fromOffset(0, 0),
-		AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		ScrollingDirection = Enum.ScrollingDirection.Y,
 		ScrollBarThickness = 2,
 		ScrollBarImageColor3 = Theme.WindowBorderLight,
@@ -33,11 +39,60 @@ local function createColumn(page: Instance, isLeft: boolean): ScrollingFrame
 	}, {
 		create("UIListLayout", {
 			SortOrder = Enum.SortOrder.LayoutOrder,
-			Padding = UDim.new(0, 18)
+			Padding = UDim.new(0, GAP)
 		}),
 	})
-	Util.padding(column, 20 - SCROLL_INSET, if isLeft then 10 else 20, 16 - SCROLL_INSET, if isLeft then 20 else 10)
+	Util.padding(column, COLUMN_TOP, if isLeft then 10 else 20, COLUMN_BOTTOM, if isLeft then 20 else 10)
 	return column
+end
+
+local function layoutColumn(column: ScrollingFrame, boxes: {any})
+	local count = #boxes
+	if count == 0 then
+		return
+	end
+
+	local available = column.AbsoluteSize.Y - COLUMN_TOP - COLUMN_BOTTOM - GAP * (count - 1)
+	if available <= 0 then
+		return
+	end
+
+	local natural = {}
+	local total = 0
+	for index, box in boxes do
+		natural[index] = box:GetHeight()
+		total += natural[index]
+	end
+
+	local cap = math.huge
+	if total > available then
+		local sorted = table.clone(natural)
+		table.sort(sorted)
+
+		local remaining = available
+		for index, height in sorted do
+			local share = remaining / (count - index + 1)
+			if height > share then
+				cap = math.max(math.floor(share), MIN_BOX)
+				break
+			end
+
+			remaining -= height
+		end
+	end
+
+	local used = 0
+	for index, box in boxes do
+		local height = math.min(natural[index], cap)
+		if index == count then
+			height = math.max(height, available - used)
+		end
+
+		box:SetHeight(height)
+		used += height
+	end
+
+	column.CanvasSize = UDim2.fromOffset(0, used + GAP * (count - 1) + COLUMN_TOP + COLUMN_BOTTOM)
 end
 
 function Tab.new(window: any, options: Types.TabOptions): any
@@ -46,6 +101,11 @@ function Tab.new(window: any, options: Types.TabOptions): any
 	self.Library = window.Library
 	self.Name = options.Name
 	self.Selected = false
+	self.Boxes = {
+		Left = {},
+		Right = {},
+	}
+	self._queued = false
 
 	local button = create("TextButton", {
 		Name = options.Name,
@@ -86,15 +146,14 @@ function Tab.new(window: any, options: Types.TabOptions): any
 		Parent = button,
 	})
 
+	self.SetSize = function() end
+
 	local icon = options.Icon
 	if icon and Icons.has(icon) then
-		local holder = Icons.render(icon, Theme.TextDark)
-		holder.AnchorPoint = Vector2.new(0.5, 0.5)
-		holder.Position = UDim2.fromScale(0.5, 0.5)
-		holder.Parent = button
-		self.SetColor = function(color: Color3)
-			Icons.setColor(holder, color)
-		end
+		local view = Icons.create(window.Library, icon, Theme.TextDark)
+		view.Object.Parent = button
+		self.SetColor = view.SetColor
+		self.SetSize = view.SetSize
 	elseif icon and string.find(icon, "rbxasset", 1, true) then
 		local image = create("ImageLabel", {
 			AnchorPoint = Vector2.new(0.5, 0.5),
@@ -107,6 +166,9 @@ function Tab.new(window: any, options: Types.TabOptions): any
 		})
 		self.SetColor = function(color: Color3)
 			image.ImageColor3 = color
+		end
+		self.SetSize = function(pixels: number)
+			image.Size = UDim2.fromOffset(pixels, pixels)
 		end
 	else
 		if icon then
@@ -137,6 +199,17 @@ function Tab.new(window: any, options: Types.TabOptions): any
 	self.Page = page
 	self.Left = createColumn(page, true)
 	self.Right = createColumn(page, false)
+
+	for _, column in {self.Left, self.Right} do
+		window.Library:Connect(column:GetPropertyChangedSignal("AbsoluteSize"), function()
+			self:Relayout()
+		end)
+	end
+
+	table.insert(window.Library._search, {
+		Text = options.Name,
+		Tab = self,
+	})
 
 	window.Library:Connect(button.Activated, function()
 		window:SelectTab(self)
@@ -171,6 +244,36 @@ function Tab.SetSelected(self: any, selected: boolean)
 
 	self.SetColor(if selected then Theme.Text else Theme.TextDark)
 	self.Page.Parent = if selected then self.Window.Pages else nil
+
+	if selected then
+		self:Relayout()
+	end
+end
+
+function Tab.SetHeight(self: any, height: number, top: number)
+	self.Button.Size = UDim2.new(1, 0, 0, height)
+	self.SetSize(math.clamp(math.round(height * ICON_RATIO), MIN_ICON, MAX_ICON))
+
+	if self.Texture then
+		self.Texture.Position = UDim2.fromOffset(0, -(top % Texture.Size))
+	end
+end
+
+function Tab.Relayout(self: any)
+	if self._queued then
+		return
+	end
+	self._queued = true
+
+	task.defer(function()
+		self._queued = false
+		if self.Library.Unloaded then
+			return
+		end
+
+		layoutColumn(self.Left, self.Boxes.Left)
+		layoutColumn(self.Right, self.Boxes.Right)
+	end)
 end
 
 function Tab.AddGroupbox(self: any, options: Types.GroupboxOptions): any
