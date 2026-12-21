@@ -4,6 +4,7 @@
 
 local Groupbox = require(script.Parent.Groupbox)
 local Icons = require(script.Parent.Icons)
+local Texture = require(script.Parent.Texture)
 local Theme = require(script.Parent.Theme)
 local Types = require(script.Parent.Types)
 local Util = require(script.Parent.Util)
@@ -52,6 +53,7 @@ function Tab.new(window: any, options: Types.TabOptions): any
 		BackgroundColor3 = Theme.Background,
 		BackgroundTransparency = 1,
 		Text = "",
+		ClipsDescendants = true,
 		LayoutOrder = #window.Tabs + 1,
 		Parent = window.TabList,
 	})
@@ -73,6 +75,16 @@ function Tab.new(window: any, options: Types.TabOptions): any
 			Parent = button,
 		}),
 	}
+
+	local top = window.TabTop + #window.Tabs * TAB_HEIGHT
+
+	self.Texture = Texture.label(window.Library, {
+		Position = UDim2.fromOffset(0, -(top % Texture.Size)),
+		Size = UDim2.new(1, 0, 1, Texture.Size),
+		ZIndex = 0,
+		Visible = false,
+		Parent = button,
+	})
 
 	local icon = options.Icon
 	if icon and Icons.has(icon) then
@@ -151,6 +163,10 @@ function Tab.SetSelected(self: any, selected: boolean)
 
 	for _, line in self.Lines do
 		line.Visible = selected
+	end
+
+	if self.Texture then
+		self.Texture.Visible = selected
 	end
 
 	self.SetColor(if selected then Theme.Text else Theme.TextDark)

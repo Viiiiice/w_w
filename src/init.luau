@@ -12,6 +12,7 @@ if env.__w_wUnload then
 end
 
 Sense.GuiParent = gethui and gethui() or nil
+Sense.AssetFolder = Config.RootFolder
 
 local trove = Trove.new()
 

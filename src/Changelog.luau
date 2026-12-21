@@ -1,5 +1,12 @@
 return {
 	{
+		Version = "2.1.1",
+		Date = "2026-12-20",
+		Changes = {
+			"Gamesense texture behind the pages and on the selected tab"
+		}
+	},
+	{
 		Version = "2.1.0",
 		Date = "2026-12-20",
 		Changes = {

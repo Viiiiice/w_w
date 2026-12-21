@@ -7,6 +7,7 @@ local UserInputService = game:GetService("UserInputService")
 
 ----- Dependencies -----
 local Tab = require(script.Parent.Tab)
+local Texture = require(script.Parent.Texture)
 local Theme = require(script.Parent.Theme)
 local Types = require(script.Parent.Types)
 local Util = require(script.Parent.Util)
@@ -16,6 +17,7 @@ local DEFAULT_SIZE = Vector2.new(660, 560)
 local MIN_SIZE = Vector2.new(480, 360)
 local TAB_WIDTH = 74
 local STRIP_HEIGHT = 2
+local TAB_PADDING = 10
 local FADE_TIME = 0.15
 
 local create = Util.create
@@ -51,6 +53,13 @@ function Window.new(library: any, options: Types.WindowOptions): any
 	local light2 = Util.inset(mid, 3, Theme.WindowBorderLight)
 	local inner = Util.inset(light2, 1, Theme.Background)
 	inner.ClipsDescendants = true
+
+	Texture.label(library, {
+		Name = "Texture",
+		Size = UDim2.fromScale(1, 1),
+		ZIndex = 0,
+		Parent = inner,
+	})
 
 	-- Gradient strip across the top, with a darker second row.
 	local strip = create("Frame", {
@@ -91,6 +100,7 @@ function Window.new(library: any, options: Types.WindowOptions): any
 		BackgroundColor3 = Theme.BorderLight,
 		Parent = column,
 	})
+	self.TabTop = STRIP_HEIGHT + TAB_PADDING
 	self.TabList = create("Frame", {
 		Name = "TabList",
 		Size = UDim2.fromScale(1, 1),
@@ -103,7 +113,7 @@ function Window.new(library: any, options: Types.WindowOptions): any
 		}),
 		
 		create("UIPadding", {
-			PaddingTop = UDim.new(0, 10)
+			PaddingTop = UDim.new(0, TAB_PADDING)
 		}),
 	})
 

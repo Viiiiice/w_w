@@ -1,4 +1,4 @@
--- w_w v2 build 4d9d51a, bundled by build.py. Edit src/ instead.
+-- w_w v2 build bcd089b, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -22,6 +22,13 @@ end
 
 __modules["Changelog"] = function()
 return {
+	{
+		Version = "2.1.1",
+		Date = "2026-12-20",
+		Changes = {
+			"Gamesense texture behind the pages and on the selected tab"
+		}
+	},
 	{
 		Version = "2.1.0",
 		Date = "2026-12-20",
@@ -8380,6 +8387,7 @@ __modules["Packages/Sense/Tab"] = function()
 
 local Groupbox = require("Packages/Sense/Groupbox")
 local Icons = require("Packages/Sense/Icons")
+local Texture = require("Packages/Sense/Texture")
 local Theme = require("Packages/Sense/Theme")
 local Types = require("Packages/Sense/Types")
 local Util = require("Packages/Sense/Util")
@@ -8428,6 +8436,7 @@ function Tab.new(window: any, options: Types.TabOptions): any
 		BackgroundColor3 = Theme.Background,
 		BackgroundTransparency = 1,
 		Text = "",
+		ClipsDescendants = true,
 		LayoutOrder = #window.Tabs + 1,
 		Parent = window.TabList,
 	})
@@ -8449,6 +8458,16 @@ function Tab.new(window: any, options: Types.TabOptions): any
 			Parent = button,
 		}),
 	}
+
+	local top = window.TabTop + #window.Tabs * TAB_HEIGHT
+
+	self.Texture = Texture.label(window.Library, {
+		Position = UDim2.fromOffset(0, -(top % Texture.Size)),
+		Size = UDim2.new(1, 0, 1, Texture.Size),
+		ZIndex = 0,
+		Visible = false,
+		Parent = button,
+	})
 
 	local icon = options.Icon
 	if icon and Icons.has(icon) then
@@ -8529,6 +8548,10 @@ function Tab.SetSelected(self: any, selected: boolean)
 		line.Visible = selected
 	end
 
+	if self.Texture then
+		self.Texture.Visible = selected
+	end
+
 	self.SetColor(if selected then Theme.Text else Theme.TextDark)
 	self.Page.Parent = if selected then self.Window.Pages else nil
 end
@@ -8538,6 +8561,188 @@ function Tab.AddGroupbox(self: any, options: Types.GroupboxOptions): any
 end
 
 return Tab
+end
+
+__modules["Packages/Sense/Texture"] = function()
+-- Texture
+-- The fine striped pattern behind the pages and the selected tab.
+-- Container: ReplicatedStorage.Sense
+
+local AssetService = game:GetService("AssetService")
+
+local Theme = require("Packages/Sense/Theme")
+local Util = require("Packages/Sense/Util")
+
+local SIZE = 8
+local FILE = "texture.png"
+
+local Texture = {
+	Size = SIZE
+}
+
+local function shades(): {number}
+	local list = {}
+	local seed = 7
+
+	for i = 1, SIZE * SIZE do
+		seed = (seed * 75 + 74) % 65537
+		local x = (i - 1) % SIZE
+		list[i] = (if x % 2 == 1 then 3 else -3) + seed % 7 - 3
+	end
+
+	return list
+end
+
+local function channels(shade: number): (number, number, number)
+	local base = Theme.Background
+
+	return math.clamp(math.round(base.R * 255) + shade, 0, 255),
+		math.clamp(math.round(base.G * 255) + shade, 0, 255),
+		math.clamp(math.round(base.B * 255) + shade, 0, 255)
+end
+
+local function crc32(data: string): number
+	local crc = 0xFFFFFFFF
+
+	for i = 1, #data do
+		crc = bit32.bxor(crc, string.byte(data, i))
+		for _ = 1, 8 do
+			if bit32.band(crc, 1) == 1 then
+				crc = bit32.bxor(bit32.rshift(crc, 1), 0xEDB88320)
+			else
+				crc = bit32.rshift(crc, 1)
+			end
+		end
+	end
+
+	return bit32.bnot(crc)
+end
+
+local function adler32(data: string): number
+	local a, b = 1, 0
+
+	for i = 1, #data do
+		a = (a + string.byte(data, i)) % 65521
+		b = (b + a) % 65521
+	end
+
+	return b * 65536 + a
+end
+
+local function chunk(kind: string, data: string): string
+	return string.pack(">I4", #data) .. kind .. data .. string.pack(">I4", crc32(kind .. data))
+end
+
+local function png(): string
+	local list = shades()
+	local rows = {}
+
+	for y = 0, SIZE - 1 do
+		local row = {"\0"}
+
+		for x = 1, SIZE do
+			local r, g, b = channels(list[y * SIZE + x])
+			table.insert(row, string.char(r, g, b, 255))
+		end
+
+		table.insert(rows, table.concat(row))
+	end
+
+	local raw = table.concat(rows)
+	local zlib = "\120\1\1" .. string.pack("<I2<I2", #raw, bit32.bxor(#raw, 0xFFFF)) .. raw .. string.pack(">I4", adler32(raw))
+
+	return "\137PNG\r\n\26\n"
+		.. chunk("IHDR", string.pack(">I4>I4", SIZE, SIZE) .. "\8\6\0\0\0")
+		.. chunk("IDAT", zlib)
+		.. chunk("IEND", "")
+end
+
+local function fromFile(library: any): string?
+	if not (writefile and getcustomasset) then
+		return nil
+	end
+
+	local folder = library.AssetFolder
+	if isfolder and makefolder and not isfolder(folder) then
+		makefolder(folder)
+	end
+
+	local path = folder .. "/" .. FILE
+	writefile(path, png())
+
+	return getcustomasset(path)
+end
+
+local function fromEditable(library: any): Content
+	local image = AssetService:CreateEditableImage({
+		Size = Vector2.new(SIZE, SIZE)
+	})
+	library._trove:Add(image, "Destroy")
+
+	local pixels = buffer.create(SIZE * SIZE * 4)
+
+	for i, shade in shades() do
+		local r, g, b = channels(shade)
+		local offset = (i - 1) * 4
+
+		buffer.writeu8(pixels, offset, r)
+		buffer.writeu8(pixels, offset + 1, g)
+		buffer.writeu8(pixels, offset + 2, b)
+		buffer.writeu8(pixels, offset + 3, 255)
+	end
+
+	image:WritePixelsBuffer(Vector2.zero, image.Size, pixels)
+
+	return Content.fromObject(image)
+end
+
+local function load(library: any): {[string]: any} | false
+	local ok, asset = pcall(fromFile, library)
+	if ok and asset then
+		return {
+			Image = asset
+		}
+	end
+
+	local made, content = pcall(fromEditable, library)
+	if made then
+		return {
+			ImageContent = content
+		}
+	end
+
+	return false
+end
+
+function Texture.label(library: any, props: {[string]: any}): ImageLabel?
+	if library._texture == nil then
+		library._texture = load(library)
+	end
+
+	local source = library._texture
+	if not source then
+		return nil
+	end
+
+	local merged = {
+		BackgroundTransparency = 1,
+		ScaleType = Enum.ScaleType.Tile,
+		TileSize = UDim2.fromOffset(SIZE, SIZE),
+		ResampleMode = Enum.ResamplerMode.Pixelated,
+	}
+
+	for key, value in source do
+		merged[key] = value
+	end
+
+	for key, value in props do
+		merged[key] = value
+	end
+
+	return Util.create("ImageLabel", merged)
+end
+
+return Texture
 end
 
 __modules["Packages/Sense/Theme"] = function()
@@ -9008,6 +9213,7 @@ local UserInputService = game:GetService("UserInputService")
 
 ----- Dependencies -----
 local Tab = require("Packages/Sense/Tab")
+local Texture = require("Packages/Sense/Texture")
 local Theme = require("Packages/Sense/Theme")
 local Types = require("Packages/Sense/Types")
 local Util = require("Packages/Sense/Util")
@@ -9017,6 +9223,7 @@ local DEFAULT_SIZE = Vector2.new(660, 560)
 local MIN_SIZE = Vector2.new(480, 360)
 local TAB_WIDTH = 74
 local STRIP_HEIGHT = 2
+local TAB_PADDING = 10
 local FADE_TIME = 0.15
 
 local create = Util.create
@@ -9052,6 +9259,13 @@ function Window.new(library: any, options: Types.WindowOptions): any
 	local light2 = Util.inset(mid, 3, Theme.WindowBorderLight)
 	local inner = Util.inset(light2, 1, Theme.Background)
 	inner.ClipsDescendants = true
+
+	Texture.label(library, {
+		Name = "Texture",
+		Size = UDim2.fromScale(1, 1),
+		ZIndex = 0,
+		Parent = inner,
+	})
 
 	-- Gradient strip across the top, with a darker second row.
 	local strip = create("Frame", {
@@ -9092,6 +9306,7 @@ function Window.new(library: any, options: Types.WindowOptions): any
 		BackgroundColor3 = Theme.BorderLight,
 		Parent = column,
 	})
+	self.TabTop = STRIP_HEIGHT + TAB_PADDING
 	self.TabList = create("Frame", {
 		Name = "TabList",
 		Size = UDim2.fromScale(1, 1),
@@ -9104,7 +9319,7 @@ function Window.new(library: any, options: Types.WindowOptions): any
 		}),
 		
 		create("UIPadding", {
-			PaddingTop = UDim.new(0, 10)
+			PaddingTop = UDim.new(0, TAB_PADDING)
 		}),
 	})
 
@@ -9292,6 +9507,7 @@ local Library = {
 	Binding = false,
 
 	GuiParent = nil :: Instance?,
+	AssetFolder = "sense-ui",
 	Unloaded = false,
 	AccentChanged = Signal.new(),
 	Unloading = Signal.new(),
@@ -9301,6 +9517,7 @@ local Library = {
 	_external = {} :: {[any]: boolean},
 	_popup = nil :: Popup?,
 	_watermark = nil :: any,
+	_texture = nil :: any,
 	_trove = Trove.new(),
 }
 
@@ -9547,6 +9764,7 @@ function Library:Unload()
 
 	self._popup = nil
 	self._watermark = nil
+	self._texture = nil
 	self._modal = nil
 	self._cursor = nil
 	self.Overlay = nil
@@ -10388,7 +10606,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "4d9d51a"
+	Id = "bcd089b"
 }
 end
 
@@ -10407,6 +10625,7 @@ if env.__w_wUnload then
 end
 
 Sense.GuiParent = gethui and gethui() or nil
+Sense.AssetFolder = Config.RootFolder
 
 local trove = Trove.new()
 

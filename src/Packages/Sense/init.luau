@@ -53,6 +53,7 @@ local Library = {
 	Binding = false,
 
 	GuiParent = nil :: Instance?,
+	AssetFolder = "sense-ui",
 	Unloaded = false,
 	AccentChanged = Signal.new(),
 	Unloading = Signal.new(),
@@ -62,6 +63,7 @@ local Library = {
 	_external = {} :: {[any]: boolean},
 	_popup = nil :: Popup?,
 	_watermark = nil :: any,
+	_texture = nil :: any,
 	_trove = Trove.new(),
 }
 
@@ -308,6 +310,7 @@ function Library:Unload()
 
 	self._popup = nil
 	self._watermark = nil
+	self._texture = nil
 	self._modal = nil
 	self._cursor = nil
 	self.Overlay = nil
