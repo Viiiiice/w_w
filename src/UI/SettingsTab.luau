@@ -1,4 +1,5 @@
 local Config = require("Config")
+local Version = require("Util/Version")
 local Configs = require("Util/Configs")
 local LazyDropdown = require("Util/LazyDropdown")
 local ConfirmButton = require("Util/ConfirmButton")
@@ -41,7 +42,7 @@ function SettingsTab.build(Window, ctx, features)
 
 		Callback = function(enabled)
 			Sense:SetWatermark(enabled and {
-				Title = Config.Title
+				Title = Version.Label
 			} or false)
 		end,
 	})

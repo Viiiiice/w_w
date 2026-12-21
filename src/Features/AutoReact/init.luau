@@ -515,18 +515,38 @@ function AutoReact.build(Tab, ctx)
 		end),
 	})
 
+	local function unselect()
+		state.selectedId = nil
+		dropdown:Set(nil, true)
+	end
+
 	ConfirmButton(Saved, "Delete", function()
-		if state.selectedId then
-			Reactions.clear(state.selectedId)
-			state.selectedId = nil
+		local id = state.selectedId
+		if id then
+			unselect()
+			Reactions.clear(id)
 		end
 	end)
 
-	ConfirmButton(Saved, "Delete all", Reactions.clearAll)
+	ConfirmButton(Saved, "Delete all", function()
+		unselect()
+		Reactions.clearAll()
+	end)
 
 	trove:Connect(Reactions.Changed, function()
 		state.summaryDirty = true
 		list.markDirty()
+
+		local id = state.selectedId
+		if not id then
+			return
+		end
+		if table.find(savedIds(), id) then
+			list.rebuild()
+			dropdown:Set(labelFor(id), true)
+		else
+			unselect()
+		end
 	end)
 	trove:Connect(Logger.Loaded, function()
 		list.markDirty()

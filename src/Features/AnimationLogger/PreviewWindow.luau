@@ -82,6 +82,7 @@ local state = {
 	defaultZoom = 8,
 	height = 0,
 	search = "",
+	listFilter = "All",
 	listDirty = true,
 	markersDirty = true,
 	lastListRefresh = 0,
@@ -432,11 +433,41 @@ local function scrollList(parent, position, size)
 	return list
 end
 
+local function matchesFilter(id)
+	local filter = state.listFilter
+	if filter == "All" then
+		return true
+	elseif filter == "Game" then
+		return GameMoves.reaction(id) ~= nil
+	end
+
+	local markers = Reactions.markers(id)
+	if filter == "None" then
+		return #markers == 0 and GameMoves.reaction(id) == nil
+	end
+	for _, m in ipairs(markers) do
+		if m.action == filter then
+			return true
+		end
+	end
+
+	return false
+end
+
 local function refreshList()
 	state.listDirty = false
 	state.lastListRefresh = os.clock()
 
 	local list = Logger.list({ text = state.search })
+	if state.listFilter ~= "All" then
+		local kept = {}
+		for _, entry in ipairs(list) do
+			if matchesFilter(entry.id) then
+				table.insert(kept, entry)
+			end
+		end
+		list = kept
+	end
 	local selectedId = state.entry and state.entry.id
 	local count = math.min(#list, MAX_LIST_ITEMS)
 	local sub = color("DisabledTextColor"):ToHex()
@@ -1250,7 +1281,42 @@ local function build()
 		state.listDirty = true
 	end)
 
-	ui.list = scrollList(side, UDim2.fromOffset(0, 26), UDim2.new(1, 0, 1, -26))
+	local filters = { "All" }
+	for _, action in ipairs(Reactions.ACTIONS) do
+		table.insert(filters, action)
+	end
+	table.insert(filters, "Game")
+	table.insert(filters, "None")
+
+	ui.filterLabels = {}
+	local function setFilter(name)
+		state.listFilter = name
+		for key, filterLabel in pairs(ui.filterLabels) do
+			local colorKey = key == name and "AccentColor" or "FontColor"
+			themed[filterLabel] = { TextColor3 = colorKey }
+			filterLabel.TextColor3 = color(colorKey)
+		end
+		state.listDirty = true
+	end
+
+	local perRow = 3
+	local rows = math.ceil(#filters / perRow)
+	local filterRow
+	for i, name in ipairs(filters) do
+		if (i - 1) % perRow == 0 then
+			filterRow = row(side, UDim2.fromOffset(0, 25 + math.floor((i - 1) / perRow) * 22))
+		end
+		local inRow = math.min(perRow, #filters - math.floor((i - 1) / perRow) * perRow)
+		local filterButton
+		filterButton, ui.filterLabels[name] = button(filterRow, name, UDim2.new(1 / inRow, -4 * (inRow - 1) / inRow, 0, 20))
+		uiTrove:Connect(filterButton.MouseButton1Click, function()
+			setFilter(name)
+		end)
+	end
+	setFilter(state.listFilter)
+
+	local listTop = 25 + rows * 22 + 3
+	ui.list = scrollList(side, UDim2.fromOffset(0, listTop), UDim2.new(1, 0, 1, -listTop))
 	ui.empty = label({
 		Size = UDim2.new(1, 0, 0, 36),
 		Text = "No animations logged yet.",

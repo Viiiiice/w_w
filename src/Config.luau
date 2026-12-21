@@ -1,6 +1,5 @@
 return {
 	Title = "w_w",
-	Version = "2.0.0",
 	ToggleKey = Enum.KeyCode.RightControl,
 	WindowSize = Vector2.new(720, 600),
 
@@ -13,6 +12,12 @@ return {
 		SkipLooped = true,
 		MaxDropdownItems = 60,
 		RefreshInterval = 0.5,
+	},
+
+	Visuals = {
+		Characters = "Workspace.Live",
+		Range = 500,
+		MaxOutlines = 20,
 	},
 
 	AutoReact = {

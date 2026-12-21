@@ -1,4 +1,5 @@
 local Config = require("Config")
+local Version = require("Util/Version")
 local Trove = require("Packages/Trove")
 local Sense = require("Packages/Sense")
 local Features = require("Features/List")
@@ -21,7 +22,7 @@ local Window = Sense:CreateWindow({
 })
 
 Sense:SetWatermark({
-	Title = Config.Title
+	Title = Version.Label
 })
 
 local function notify(title, text, duration)
@@ -66,5 +67,5 @@ Sense:OnUnload(function()
 end)
 env.__w_wUnload = unload
 
-notify(Config.Title, "Loaded. Press " .. Config.ToggleKey.Name .. " to hide or show.", 5)
+notify(Version.Label, "Loaded. Press " .. Config.ToggleKey.Name .. " to hide or show.", 5)
 SettingsTab.autoload(ctx)

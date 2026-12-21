@@ -1,4 +1,6 @@
 local Config = require("Config")
+local Version = require("Util/Version")
+local Changelog = require("Changelog")
 
 local HomeTab = {}
 
@@ -22,7 +24,7 @@ function HomeTab.build(Window, features)
 	})
 
 	local Info = Tab:AddGroupbox({
-		Name = Config.Title .. " v" .. Config.Version, 
+		Name = Version.Label,
 		Side = "Left"
 	})
 
@@ -51,6 +53,27 @@ function HomeTab.build(Window, features)
 		List:AddLabel({
 			Text = feature.Title
 		})
+	end
+
+	local Log = Tab:AddGroupbox({
+		Name = "Changelog",
+		Side = "Left"
+	})
+
+	for i, release in ipairs(Changelog) do
+		if i > 1 then
+			Log:AddDivider()
+		end
+
+		Log:AddLabel({
+			Text = string.format("v%s  %s", release.Version, release.Date)
+		})
+
+		for _, change in ipairs(release.Changes) do
+			Log:AddLabel({
+				Text = "- " .. change
+			})
+		end
 	end
 
 	return Tab

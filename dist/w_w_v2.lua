@@ -1,4 +1,4 @@
--- w_w v2, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 4d9d51a, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -20,10 +20,57 @@ local function require(name)
 	return result
 end
 
+__modules["Changelog"] = function()
+return {
+	{
+		Version = "2.1.0",
+		Date = "2026-12-20",
+		Changes = {
+			"Visuals tab: ESP for players and NPCs",
+			"Build id in the watermark and Home tab",
+			"Changelog on the Home tab",
+			"Preview list filters: Parry, Dash, None, Game"
+		}
+	},
+	{
+		Version = "2.0.3",
+		Date = "2026-12-20",
+		Changes = {
+			"Watermark can be dragged",
+			"Game hitboxes in the preview, edit to copy",
+			"Hitboxes can be a ball or a box"
+		}
+	},
+	{
+		Version = "2.0.2",
+		Date = "2026-12-20",
+		Changes = {
+			"Auto react uses the game's move data",
+			"Live hitbox view, red when you're inside"
+		}
+	},
+	{
+		Version = "2.0.1",
+		Date = "2026-12-20",
+		Changes = {
+			"Fixed animation detection in the live game",
+			"Menu cursor when the game hides the mouse"
+		}
+	},
+	{
+		Version = "2.0.0",
+		Date = "2026-12-20",
+		Changes = {
+			"First v2 build on the Sense UI",
+			"Block removed, F is parry only"
+		}
+	}
+}
+end
+
 __modules["Config"] = function()
 return {
 	Title = "w_w",
-	Version = "2.0.0",
 	ToggleKey = Enum.KeyCode.RightControl,
 	WindowSize = Vector2.new(720, 600),
 
@@ -36,6 +83,12 @@ return {
 		SkipLooped = true,
 		MaxDropdownItems = 60,
 		RefreshInterval = 0.5,
+	},
+
+	Visuals = {
+		Characters = "Workspace.Live",
+		Range = 500,
+		MaxOutlines = 20,
 	},
 
 	AutoReact = {
@@ -589,6 +642,7 @@ local state = {
 	defaultZoom = 8,
 	height = 0,
 	search = "",
+	listFilter = "All",
 	listDirty = true,
 	markersDirty = true,
 	lastListRefresh = 0,
@@ -939,11 +993,41 @@ local function scrollList(parent, position, size)
 	return list
 end
 
+local function matchesFilter(id)
+	local filter = state.listFilter
+	if filter == "All" then
+		return true
+	elseif filter == "Game" then
+		return GameMoves.reaction(id) ~= nil
+	end
+
+	local markers = Reactions.markers(id)
+	if filter == "None" then
+		return #markers == 0 and GameMoves.reaction(id) == nil
+	end
+	for _, m in ipairs(markers) do
+		if m.action == filter then
+			return true
+		end
+	end
+
+	return false
+end
+
 local function refreshList()
 	state.listDirty = false
 	state.lastListRefresh = os.clock()
 
 	local list = Logger.list({ text = state.search })
+	if state.listFilter ~= "All" then
+		local kept = {}
+		for _, entry in ipairs(list) do
+			if matchesFilter(entry.id) then
+				table.insert(kept, entry)
+			end
+		end
+		list = kept
+	end
 	local selectedId = state.entry and state.entry.id
 	local count = math.min(#list, MAX_LIST_ITEMS)
 	local sub = color("DisabledTextColor"):ToHex()
@@ -1757,7 +1841,42 @@ local function build()
 		state.listDirty = true
 	end)
 
-	ui.list = scrollList(side, UDim2.fromOffset(0, 26), UDim2.new(1, 0, 1, -26))
+	local filters = { "All" }
+	for _, action in ipairs(Reactions.ACTIONS) do
+		table.insert(filters, action)
+	end
+	table.insert(filters, "Game")
+	table.insert(filters, "None")
+
+	ui.filterLabels = {}
+	local function setFilter(name)
+		state.listFilter = name
+		for key, filterLabel in pairs(ui.filterLabels) do
+			local colorKey = key == name and "AccentColor" or "FontColor"
+			themed[filterLabel] = { TextColor3 = colorKey }
+			filterLabel.TextColor3 = color(colorKey)
+		end
+		state.listDirty = true
+	end
+
+	local perRow = 3
+	local rows = math.ceil(#filters / perRow)
+	local filterRow
+	for i, name in ipairs(filters) do
+		if (i - 1) % perRow == 0 then
+			filterRow = row(side, UDim2.fromOffset(0, 25 + math.floor((i - 1) / perRow) * 22))
+		end
+		local inRow = math.min(perRow, #filters - math.floor((i - 1) / perRow) * perRow)
+		local filterButton
+		filterButton, ui.filterLabels[name] = button(filterRow, name, UDim2.new(1 / inRow, -4 * (inRow - 1) / inRow, 0, 20))
+		uiTrove:Connect(filterButton.MouseButton1Click, function()
+			setFilter(name)
+		end)
+	end
+	setFilter(state.listFilter)
+
+	local listTop = 25 + rows * 22 + 3
+	ui.list = scrollList(side, UDim2.fromOffset(0, listTop), UDim2.new(1, 0, 1, -listTop))
 	ui.empty = label({
 		Size = UDim2.new(1, 0, 0, 36),
 		Text = "No animations logged yet.",
@@ -5406,18 +5525,38 @@ function AutoReact.build(Tab, ctx)
 		end),
 	})
 
+	local function unselect()
+		state.selectedId = nil
+		dropdown:Set(nil, true)
+	end
+
 	ConfirmButton(Saved, "Delete", function()
-		if state.selectedId then
-			Reactions.clear(state.selectedId)
-			state.selectedId = nil
+		local id = state.selectedId
+		if id then
+			unselect()
+			Reactions.clear(id)
 		end
 	end)
 
-	ConfirmButton(Saved, "Delete all", Reactions.clearAll)
+	ConfirmButton(Saved, "Delete all", function()
+		unselect()
+		Reactions.clearAll()
+	end)
 
 	trove:Connect(Reactions.Changed, function()
 		state.summaryDirty = true
 		list.markDirty()
+
+		local id = state.selectedId
+		if not id then
+			return
+		end
+		if table.find(savedIds(), id) then
+			list.rebuild()
+			dropdown:Set(labelFor(id), true)
+		else
+			unselect()
+		end
 	end)
 	trove:Connect(Logger.Loaded, function()
 		list.markDirty()
@@ -5517,7 +5656,705 @@ __modules["Features/List"] = function()
 return {
 	require("Features/AnimationLogger"),
 	require("Features/AutoReact"),
+	require("Features/Visuals"),
 }
+end
+
+__modules["Features/Visuals/Esp"] = function()
+local Config = require("Config")
+local Services = require("Util/Services")
+local Path = require("Util/Path")
+local Sense = require("Packages/Sense")
+
+local Players = Services.Players
+local RunService = Services.RunService
+local LocalPlayer = Players.LocalPlayer
+
+local UPDATE_INTERVAL = 0.2
+local LOW_HEALTH = Color3.fromRGB(230, 60, 60)
+local BAR_BACK = Color3.fromRGB(15, 15, 15)
+
+local Esp = {
+	settings = {
+		enabled = false,
+		players = true,
+		npcs = false,
+		range = Config.Visuals.Range,
+		names = true,
+		distance = true,
+		weapon = true,
+		health = true,
+		posture = true,
+		textSize = 13,
+		chams = false,
+		maxChams = Config.Visuals.MaxOutlines,
+		fill = 0.8,
+		demonColor = true,
+		colors = {
+			player = Color3.fromRGB(150, 200, 60),
+			npc = Color3.fromRGB(230, 200, 90),
+			demon = Color3.fromRGB(235, 70, 70),
+			health = Color3.fromRGB(90, 220, 110),
+			posture = Color3.fromRGB(240, 190, 60)
+		}
+	},
+	count = 0
+}
+
+local settings = Esp.settings
+local trove
+local enabledTrove
+local folder
+local entries = {}
+local pending = {}
+local elapsed = 0
+
+local function create(class, props)
+	local inst = Instance.new(class)
+	for k, v in props do
+		inst[k] = v
+	end
+
+	return inst
+end
+
+local function guiParent()
+	if Sense.GuiParent then
+		return Sense.GuiParent
+	end
+
+	return LocalPlayer:FindFirstChildOfClass("PlayerGui")
+end
+
+local function isDemon(model, player)
+	local race = model:GetAttribute("Race") or model:GetAttribute("Team")
+
+	return race == "Demon" or (player == nil and model:GetAttribute("Team") == "Demon")
+end
+
+local function colorFor(entry)
+	if settings.demonColor and isDemon(entry.model, entry.player) then
+		return settings.colors.demon
+	end
+
+	return entry.player and settings.colors.player or settings.colors.npc
+end
+
+local function nameFor(model, player)
+	if player then
+		return player.DisplayName
+	end
+
+	return model:GetAttribute("NPCName") or model.Name
+end
+
+local function weaponFor(model)
+	local data = model:FindFirstChild("WeaponData")
+	local kind = data and data:FindFirstChild("Type")
+	if kind and kind:IsA("StringValue") and kind.Value ~= "" then
+		return kind.Value
+	end
+
+	local breath = model:GetAttribute("Breath")
+
+	return type(breath) == "string" and breath ~= "" and breath or nil
+end
+
+local function playerOf(model)
+	local player = Players:GetPlayerFromCharacter(model)
+	if player or model:GetAttribute("IsNPC") then
+		return player
+	end
+
+	local named = Players:FindFirstChild(model.Name)
+
+	return named and named:IsA("Player") and named or nil
+end
+
+local function wanted(model)
+	if model == LocalPlayer.Character or not model:IsA("Model") then
+		return false
+	end
+
+	local player = playerOf(model)
+	if player then
+		return player ~= LocalPlayer and settings.players
+	end
+
+	return settings.npcs
+end
+
+local function bar(parent, order, height)
+	local back = create("Frame", {
+		Size = UDim2.new(0, 70, 0, height + 2),
+		BackgroundColor3 = BAR_BACK,
+		BackgroundTransparency = 0.25,
+		BorderSizePixel = 0,
+		LayoutOrder = order,
+		Parent = parent
+	})
+	local fill = create("Frame", {
+		Position = UDim2.fromOffset(1, 1),
+		Size = UDim2.new(1, -2, 0, height),
+		BorderSizePixel = 0,
+		Parent = back
+	})
+
+	return back, fill
+end
+
+local function text(parent, order)
+	return create("TextLabel", {
+		Size = UDim2.new(1, 0, 0, settings.textSize + 2),
+		BackgroundTransparency = 1,
+		FontFace = Sense.Theme.Font,
+		TextSize = settings.textSize,
+		TextColor3 = Color3.new(1, 1, 1),
+		TextStrokeTransparency = 0.4,
+		LayoutOrder = order,
+		Parent = parent
+	})
+end
+
+local function setFill(fill, fraction, full, low)
+	fraction = math.clamp(fraction, 0, 1)
+	fill.Size = UDim2.new(fraction, -2, 0, fill.Size.Y.Offset)
+	fill.BackgroundColor3 = low and low:Lerp(full, fraction) or full
+end
+
+local function updateHealth(entry)
+	local h = entry.humanoid
+	setFill(entry.healthFill, h.MaxHealth > 0 and h.Health / h.MaxHealth or 0, settings.colors.health, LOW_HEALTH)
+end
+
+local function updatePosture(entry)
+	local p = entry.postureValue
+	if not p then
+		entry.postureBar.Visible = false
+		return
+	end
+
+	entry.postureBar.Visible = settings.posture
+	local max = p:IsA("DoubleConstrainedValue") and p.MaxValue or 100
+	setFill(entry.postureFill, max > 0 and p.Value / max or 0, settings.colors.posture)
+end
+
+local function updateInfo(entry)
+	local parts = {}
+	if settings.distance and entry.distance < math.huge then
+		table.insert(parts, string.format("%dm", entry.distance))
+	end
+	if settings.weapon then
+		local weapon = weaponFor(entry.model)
+		if weapon then
+			table.insert(parts, weapon)
+		end
+	end
+
+	local info = table.concat(parts, "  ")
+	entry.info.Visible = info ~= ""
+	if entry.info.Text ~= info then
+		entry.info.Text = info
+	end
+end
+
+local function style(entry)
+	local color = colorFor(entry)
+	entry.name.Text = nameFor(entry.model, entry.player)
+	entry.name.TextColor3 = color
+	entry.name.Visible = settings.names
+	entry.healthBar.Visible = settings.health
+	entry.gui.MaxDistance = settings.range
+	for _, label in { entry.name, entry.info } do
+		label.TextSize = settings.textSize
+		label.Size = UDim2.new(1, 0, 0, settings.textSize + 2)
+	end
+
+	if entry.highlight then
+		entry.highlight.FillColor = color
+		entry.highlight.OutlineColor = color
+		entry.highlight.FillTransparency = settings.fill
+	end
+
+	updateHealth(entry)
+	updatePosture(entry)
+	updateInfo(entry)
+end
+
+local function removeEntry(model)
+	local entry = entries[model]
+	if entry then
+		entries[model] = nil
+		Esp.count -= 1
+		enabledTrove:Remove(entry.trove)
+	end
+
+	local waiting = pending[model]
+	if waiting then
+		pending[model] = nil
+		enabledTrove:Remove(waiting)
+	end
+end
+
+local function addEntry(model)
+	if entries[model] or not wanted(model) then
+		return
+	end
+
+	local humanoid = model:FindFirstChildOfClass("Humanoid")
+	local head = model:FindFirstChild("Head")
+	local root = model:FindFirstChild("HumanoidRootPart")
+	if not humanoid or not head or not root then
+		if not pending[model] then
+			local waiting = enabledTrove:Extend()
+			pending[model] = waiting
+			waiting:Connect(model.ChildAdded, function()
+				if model:FindFirstChildOfClass("Humanoid") and model:FindFirstChild("Head") and model:FindFirstChild("HumanoidRootPart") then
+					pending[model] = nil
+					enabledTrove:Remove(waiting)
+					addEntry(model)
+				end
+			end)
+		end
+
+		return
+	end
+
+	local entryTrove = enabledTrove:Extend()
+	local gui = entryTrove:Add(create("BillboardGui", {
+		Name = "w_wEsp",
+		Adornee = head,
+		AlwaysOnTop = true,
+		LightInfluence = 0,
+		Size = UDim2.fromOffset(200, 60),
+		SizeOffset = Vector2.new(0, 0.5),
+		StudsOffsetWorldSpace = Vector3.new(0, 1.2, 0),
+		MaxDistance = settings.range,
+		ResetOnSpawn = false
+	}))
+	create("UIListLayout", {
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		VerticalAlignment = Enum.VerticalAlignment.Bottom,
+		Padding = UDim.new(0, 1),
+		Parent = gui
+	})
+
+	local entry = {
+		model = model,
+		player = playerOf(model),
+		humanoid = humanoid,
+		root = root,
+		gui = gui,
+		trove = entryTrove,
+		distance = math.huge,
+		postureValue = model:FindFirstChild("Posture"),
+		name = text(gui, 1),
+		info = text(gui, 2)
+	}
+	entry.healthBar, entry.healthFill = bar(gui, 3, 3)
+	entry.postureBar, entry.postureFill = bar(gui, 4, 2)
+
+	entryTrove:Connect(humanoid.HealthChanged, function()
+		updateHealth(entry)
+	end)
+	entryTrove:Connect(humanoid:GetPropertyChangedSignal("MaxHealth"), function()
+		updateHealth(entry)
+	end)
+	if entry.postureValue then
+		entryTrove:Connect(entry.postureValue.Changed, function()
+			updatePosture(entry)
+		end)
+	end
+	entryTrove:Connect(model.AncestryChanged, function(_, parent)
+		if not parent then
+			removeEntry(model)
+		end
+	end)
+
+	entries[model] = entry
+	Esp.count += 1
+	style(entry)
+	gui.Parent = folder
+end
+
+local function highlightFor(entry)
+	if not entry.highlight then
+		local color = colorFor(entry)
+		entry.highlight = entry.trove:Add(create("Highlight", {
+			Name = "w_wOutline",
+			Adornee = entry.model,
+			DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+			FillColor = color,
+			OutlineColor = color,
+			FillTransparency = settings.fill,
+			OutlineTransparency = 0,
+			Enabled = false,
+			Parent = folder
+		}))
+	end
+
+	return entry.highlight
+end
+
+local function step(dt)
+	elapsed += dt
+	if elapsed < UPDATE_INTERVAL then
+		return
+	end
+	elapsed = 0
+
+	local character = LocalPlayer.Character
+	local myRoot = character and character:FindFirstChild("HumanoidRootPart")
+	local camera = workspace.CurrentCamera
+	local origin = myRoot and myRoot.Position or (camera and camera.CFrame.Position)
+	if not origin then
+		return
+	end
+
+	local near = {}
+	for _, entry in entries do
+		local distance = math.floor((entry.root.Position - origin).Magnitude + 0.5)
+		local inRange = distance <= settings.range
+		if distance ~= entry.distance and inRange then
+			entry.distance = distance
+			updateInfo(entry)
+		end
+		entry.distance = distance
+
+		if settings.chams and inRange then
+			table.insert(near, entry)
+		elseif entry.highlight and entry.highlight.Enabled then
+			entry.highlight.Enabled = false
+		end
+	end
+
+	if not settings.chams then
+		return
+	end
+
+	table.sort(near, function(a, b)
+		return a.distance < b.distance
+	end)
+	for i, entry in near do
+		local show = i <= settings.maxChams
+		if show then
+			highlightFor(entry).Enabled = true
+		elseif entry.highlight and entry.highlight.Enabled then
+			entry.highlight.Enabled = false
+		end
+	end
+end
+
+local function charactersFolder()
+	return Path.find(Config.Visuals.Characters)
+end
+
+local function enable()
+	enabledTrove = trove:Extend()
+	folder = enabledTrove:Add(create("Folder", {
+		Name = "w_wEsp"
+	}))
+
+	local live = charactersFolder()
+	if live then
+		enabledTrove:Connect(live.ChildAdded, addEntry)
+		enabledTrove:Connect(live.ChildRemoved, removeEntry)
+		for _, model in live:GetChildren() do
+			addEntry(model)
+		end
+	end
+
+	local function watchPlayer(player)
+		if player == LocalPlayer then
+			return
+		end
+		enabledTrove:Connect(player.CharacterAdded, function(model)
+			task.defer(addEntry, model)
+		end)
+		if player.Character then
+			addEntry(player.Character)
+		end
+	end
+	enabledTrove:Connect(Players.PlayerAdded, watchPlayer)
+	for _, player in Players:GetPlayers() do
+		watchPlayer(player)
+	end
+
+	enabledTrove:Connect(RunService.Heartbeat, step)
+	folder.Parent = guiParent()
+	elapsed = UPDATE_INTERVAL
+end
+
+local function disable()
+	if enabledTrove then
+		trove:Remove(enabledTrove)
+		enabledTrove = nil
+	end
+	table.clear(entries)
+	table.clear(pending)
+	folder = nil
+	Esp.count = 0
+end
+
+function Esp.setEnabled(value)
+	settings.enabled = value
+	if value and not enabledTrove and trove then
+		enable()
+	elseif not value then
+		disable()
+	end
+end
+
+function Esp.refresh()
+	if not enabledTrove then
+		return
+	end
+
+	for model in table.clone(entries) do
+		if not wanted(model) then
+			removeEntry(model)
+		end
+	end
+	local live = charactersFolder()
+	for _, model in live and live:GetChildren() or {} do
+		addEntry(model)
+	end
+	for _, player in Players:GetPlayers() do
+		if player.Character then
+			addEntry(player.Character)
+		end
+	end
+
+	for _, entry in entries do
+		style(entry)
+	end
+	elapsed = UPDATE_INTERVAL
+end
+
+function Esp.start(parentTrove)
+	trove = parentTrove
+	trove:Add(disable)
+	if settings.enabled then
+		enable()
+	end
+end
+
+return Esp
+end
+
+__modules["Features/Visuals"] = function()
+local Esp = require("Features/Visuals/Esp")
+
+local Visuals = {
+	Title = "Visuals",
+	Icon = "user",
+}
+
+function Visuals.build(Tab, ctx)
+	local settings = Esp.settings
+	local colors = settings.colors
+
+	local Main = Tab:AddGroupbox({
+		Name = "ESP",
+		Side = "Left"
+	})
+
+	Main:AddToggle({
+		Text = "Enabled",
+		Flag = "VisualsEsp",
+		Default = false,
+		Callback = function(value)
+			Esp.setEnabled(value)
+		end,
+	}):AddKeybind({
+		Flag = "VisualsEspKey",
+		Mode = "Toggle"
+	})
+
+	Main:AddToggle({
+		Text = "Players",
+		Flag = "VisualsPlayers",
+		Default = settings.players,
+		Callback = function(value)
+			settings.players = value
+			Esp.refresh()
+		end,
+	}):AddColorPicker({
+		Flag = "VisualsPlayerColor",
+		Default = colors.player,
+		Callback = function(color)
+			colors.player = color
+			Esp.refresh()
+		end,
+	})
+
+	Main:AddToggle({
+		Text = "NPCs",
+		Flag = "VisualsNpcs",
+		Default = settings.npcs,
+		Callback = function(value)
+			settings.npcs = value
+			Esp.refresh()
+		end,
+	}):AddColorPicker({
+		Flag = "VisualsNpcColor",
+		Default = colors.npc,
+		Callback = function(color)
+			colors.npc = color
+			Esp.refresh()
+		end,
+	})
+
+	Main:AddToggle({
+		Text = "Demons in their own color",
+		Flag = "VisualsDemonColor",
+		Default = settings.demonColor,
+		Callback = function(value)
+			settings.demonColor = value
+			Esp.refresh()
+		end,
+	}):AddColorPicker({
+		Flag = "VisualsDemonColorPick",
+		Default = colors.demon,
+		Callback = function(color)
+			colors.demon = color
+			Esp.refresh()
+		end,
+	})
+
+	Main:AddSlider({
+		Text = "Draw range",
+		Flag = "VisualsRange",
+		Suffix = " studs",
+		Default = settings.range,
+		Min = 50,
+		Max = 2000,
+		Step = 50,
+		Callback = function(value)
+			settings.range = value
+			Esp.refresh()
+		end,
+	})
+
+	local Info = Tab:AddGroupbox({
+		Name = "Info",
+		Side = "Right"
+	})
+
+	for _, def in {
+		{ "Names", "VisualsNames", "names" },
+		{ "Distance", "VisualsDistance", "distance" },
+		{ "Weapon / breathing", "VisualsWeapon", "weapon" },
+	} do
+		Info:AddToggle({
+			Text = def[1],
+			Flag = def[2],
+			Default = settings[def[3]],
+			Callback = function(value)
+				settings[def[3]] = value
+				Esp.refresh()
+			end,
+		})
+	end
+
+	Info:AddToggle({
+		Text = "Health bar",
+		Flag = "VisualsHealth",
+		Default = settings.health,
+		Callback = function(value)
+			settings.health = value
+			Esp.refresh()
+		end,
+	}):AddColorPicker({
+		Flag = "VisualsHealthColor",
+		Default = colors.health,
+		Callback = function(color)
+			colors.health = color
+			Esp.refresh()
+		end,
+	})
+
+	Info:AddToggle({
+		Text = "Posture bar",
+		Flag = "VisualsPosture",
+		Default = settings.posture,
+		Callback = function(value)
+			settings.posture = value
+			Esp.refresh()
+		end,
+	}):AddColorPicker({
+		Flag = "VisualsPostureColor",
+		Default = colors.posture,
+		Callback = function(color)
+			colors.posture = color
+			Esp.refresh()
+		end,
+	})
+
+	Info:AddSlider({
+		Text = "Text size",
+		Flag = "VisualsTextSize",
+		Default = settings.textSize,
+		Min = 10,
+		Max = 20,
+		Step = 1,
+		Callback = function(value)
+			settings.textSize = value
+			Esp.refresh()
+		end,
+	})
+
+	local Outline = Tab:AddGroupbox({
+		Name = "Outline",
+		Side = "Right"
+	})
+
+	Outline:AddToggle({
+		Text = "Outline characters",
+		Flag = "VisualsChams",
+		Default = settings.chams,
+		Callback = function(value)
+			settings.chams = value
+			Esp.refresh()
+		end,
+	})
+
+	Outline:AddSlider({
+		Text = "Max outlines",
+		Flag = "VisualsMaxOutlines",
+		Default = settings.maxChams,
+		Min = 1,
+		Max = 25,
+		Step = 1,
+		Callback = function(value)
+			settings.maxChams = value
+			Esp.refresh()
+		end,
+	})
+
+	Outline:AddSlider({
+		Text = "Fill transparency",
+		Flag = "VisualsFill",
+		Suffix = "%",
+		Default = math.floor(settings.fill * 100 + 0.5),
+		Min = 0,
+		Max = 100,
+		Step = 5,
+		Callback = function(value)
+			settings.fill = value / 100
+			Esp.refresh()
+		end,
+	})
+
+	Outline:AddLabel({
+		Text = "Roblox draws at most 31 outlines."
+	})
+
+	Esp.start(ctx.trove)
+end
+
+return Visuals
 end
 
 __modules["Packages/Sense/Cursor"] = function()
@@ -8972,6 +9809,8 @@ end
 
 __modules["UI/HomeTab"] = function()
 local Config = require("Config")
+local Version = require("Util/Version")
+local Changelog = require("Changelog")
 
 local HomeTab = {}
 
@@ -8995,7 +9834,7 @@ function HomeTab.build(Window, features)
 	})
 
 	local Info = Tab:AddGroupbox({
-		Name = Config.Title .. " v" .. Config.Version, 
+		Name = Version.Label,
 		Side = "Left"
 	})
 
@@ -9026,6 +9865,27 @@ function HomeTab.build(Window, features)
 		})
 	end
 
+	local Log = Tab:AddGroupbox({
+		Name = "Changelog",
+		Side = "Left"
+	})
+
+	for i, release in ipairs(Changelog) do
+		if i > 1 then
+			Log:AddDivider()
+		end
+
+		Log:AddLabel({
+			Text = string.format("v%s  %s", release.Version, release.Date)
+		})
+
+		for _, change in ipairs(release.Changes) do
+			Log:AddLabel({
+				Text = "- " .. change
+			})
+		end
+	end
+
 	return Tab
 end
 
@@ -9034,6 +9894,7 @@ end
 
 __modules["UI/SettingsTab"] = function()
 local Config = require("Config")
+local Version = require("Util/Version")
 local Configs = require("Util/Configs")
 local LazyDropdown = require("Util/LazyDropdown")
 local ConfirmButton = require("Util/ConfirmButton")
@@ -9076,7 +9937,7 @@ function SettingsTab.build(Window, ctx, features)
 
 		Callback = function(enabled)
 			Sense:SetWatermark(enabled and {
-				Title = Config.Title
+				Title = Version.Label
 			} or false)
 		end,
 	})
@@ -9510,8 +10371,30 @@ return setmetatable(Services, {
 })
 end
 
+__modules["Util/Version"] = function()
+local Config = require("Config")
+local Build = require("Build")
+local Changelog = require("Changelog")
+
+local latest = Changelog[1]
+local number = latest and latest.Version or "dev"
+
+return {
+	Number = number,
+	Build = Build.Id,
+	Label = string.format("%s v%s (%s)", Config.Title, number, Build.Id)
+}
+end
+
+__modules["Build"] = function()
+return {
+	Id = "4d9d51a"
+}
+end
+
 do
 local Config = require("Config")
+local Version = require("Util/Version")
 local Trove = require("Packages/Trove")
 local Sense = require("Packages/Sense")
 local Features = require("Features/List")
@@ -9534,7 +10417,7 @@ local Window = Sense:CreateWindow({
 })
 
 Sense:SetWatermark({
-	Title = Config.Title
+	Title = Version.Label
 })
 
 local function notify(title, text, duration)
@@ -9579,6 +10462,6 @@ Sense:OnUnload(function()
 end)
 env.__w_wUnload = unload
 
-notify(Config.Title, "Loaded. Press " .. Config.ToggleKey.Name .. " to hide or show.", 5)
+notify(Version.Label, "Loaded. Press " .. Config.ToggleKey.Name .. " to hide or show.", 5)
 SettingsTab.autoload(ctx)
 end
