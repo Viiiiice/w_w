@@ -76,6 +76,37 @@ function AutoReact.build(Tab, ctx)
 		end,
 	})
 
+	Main:AddToggle({
+		Text = "Block my attacks while parrying",
+		Flag = "ReactHoldInputs",
+		Default = settings.holdInputs,
+		Callback = function(value)
+			settings.holdInputs = value
+		end,
+	})
+
+	Main:AddToggle({
+		Text = "Also block skill keys 1-0",
+		Flag = "ReactHoldSkills",
+		Default = settings.holdSkills,
+		Callback = function(value)
+			settings.holdSkills = value
+		end,
+	})
+
+	Main:AddSlider({
+		Text = "Block after parry",
+		Flag = "ReactHoldTime",
+		Suffix = " ms",
+		Default = math.floor(settings.holdTime * 1000),
+		Min = 100,
+		Max = 1000,
+		Step = 10,
+		Callback = function(value)
+			settings.holdTime = value / 1000
+		end,
+	})
+
 	Main:AddSlider({
 		Text = "Facing angle",
 		Flag = "ReactFacingAngle",
@@ -323,6 +354,18 @@ function AutoReact.build(Tab, ctx)
 		Step = 0.1,
 		Callback = function(value)
 			settings.learnWindow = value
+		end,
+	})
+
+	Learn:AddSlider({
+		Text = "Matching hits to react",
+		Flag = "ReactHitsNeeded",
+		Default = Reactions.hitsNeeded,
+		Min = 1,
+		Max = 5,
+		Step = 1,
+		Callback = function(value)
+			Reactions.hitsNeeded = value
 		end,
 	})
 

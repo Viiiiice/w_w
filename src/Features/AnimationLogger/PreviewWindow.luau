@@ -549,6 +549,40 @@ local function refreshTicks(markers)
 	for i = #markers + 1, #ui.ticks do
 		ui.ticks[i].line.Visible = false
 	end
+
+	local r = state.entry and Reactions.get(state.entry.id)
+	local samples = r and r.samples or {}
+	for i, t in ipairs(samples) do
+		local tick = ui.sampleTicks[i]
+		if not tick then
+			tick = new("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0),
+				Size = UDim2.new(0, 2, 0.35, 0),
+				BackgroundColor3 = Color3.new(1, 1, 1),
+				BackgroundTransparency = 0.3,
+				BorderSizePixel = 0,
+				ZIndex = 3,
+				Parent = ui.timelineInner,
+			})
+			ui.sampleTicks[i] = tick
+		end
+		tick.Visible = length > 0
+		tick.Position = UDim2.fromScale(length > 0 and math.clamp(t / length, 0, 1) or 0, 0)
+	end
+	for i = #samples + 1, #ui.sampleTicks do
+		ui.sampleTicks[i].Visible = false
+	end
+end
+
+local function lateBy(markers, landed)
+	local worst = 0
+	for _, m in ipairs(markers) do
+		if m.action == "Parry" then
+			worst = math.max(worst, m.t - landed)
+		end
+	end
+
+	return worst > 0.03 and worst or nil
 end
 
 local function refreshMarkers()
@@ -589,10 +623,18 @@ local function refreshMarkers()
 		ui.markerInfo.Text = "Ignored: never reacted to."
 	elseif #markers == 0 then
 		ui.markerInfo.Text = "Right-click the timeline to add one."
+	elseif r and r.learned and Reactions.confirmed(r) then
+		ui.markerInfo.Text = string.format("Learned: %d of %d hits landed at %.2fs.", r.agree or 0, #r.samples, markers[1].t)
 	elseif r and r.learned then
-		ui.markerInfo.Text = string.format("Learned from %d hit(s).", #r.samples)
+		ui.markerInfo.Text = string.format("Learned from %d hit(s). Reacts once %d hits match.", #r.samples, Reactions.hitsNeeded)
 	else
-		ui.markerInfo.Text = string.format("%d marker(s).", #markers)
+		local landed = Reactions.hitTime(r)
+		local late = landed and lateBy(markers, landed)
+		if late then
+			ui.markerInfo.Text = string.format("Hits land at %.2fs, this parry is %d ms later, so it will be late.", landed, math.floor(late * 1000 + 0.5))
+		else
+			ui.markerInfo.Text = string.format("%d marker(s).", #markers)
+		end
 	end
 
 	refreshTicks(markers)
@@ -1040,6 +1082,15 @@ local function markerMenu(point, index)
 			})
 		end
 	end
+	local landed = Reactions.hitTime(state.entry and Reactions.get(state.entry.id))
+	if landed and math.abs(landed - m.t) > 0.005 then
+		table.insert(items, {
+			text = string.format("Move to where hits land (%.2fs)", landed),
+			run = function()
+				editSelected({ t = landed })
+			end,
+		})
+	end
 	table.insert(items, { separator = true })
 	table.insert(items, {
 		text = "Add hitbox here",
@@ -1434,6 +1485,7 @@ local function build()
 		Parent = ui.timelineInner,
 	})
 	ui.ticks = {}
+	ui.sampleTicks = {}
 	ui.hitTicks = {}
 
 	local function seek(x)
@@ -1613,14 +1665,17 @@ local function build()
 		end
 	end)
 
-	ui.markerList = scrollList(markers, UDim2.fromOffset(0, 77), UDim2.new(1, 0, 1, -145))
+	ui.markerList = scrollList(markers, UDim2.fromOffset(0, 77), UDim2.new(1, 0, 1, -159))
 	ui.markerRows = {}
 
 	ui.markerInfo = label({
-		Size = UDim2.new(1, 0, 0, 16),
-		Position = UDim2.new(0, 0, 1, -64),
+		Size = UDim2.new(1, 0, 0, 30),
+		Position = UDim2.new(0, 0, 1, -78),
 		Text = "",
 		TextSize = 12,
+		TextWrapped = true,
+		TextTruncate = Enum.TextTruncate.None,
+		TextYAlignment = Enum.TextYAlignment.Top,
 		ColorKey = "DisabledTextColor",
 		Parent = markers,
 	})

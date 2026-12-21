@@ -1,5 +1,16 @@
 return {
 	{
+		Version = "2.2.3",
+		Date = "2026-12-20",
+		Changes = {
+			"Auto react: new setting blocks your M1 and right click while a parry is about to go out (skill keys 1-0 optional)",
+			"Learn only counts a hit from an attacker facing you whose animation is still playing, and skips it when two attackers are equally close",
+			"Learned timings use the hits that agree and wait for 2 matching hits before reacting (setting)",
+			"Preview shows where hits landed on the timeline and warns when a parry marker sits after them",
+			"Default window is taller so the new Auto react settings fit without scrolling"
+		}
+	},
+	{
 		Version = "2.2.2",
 		Date = "2026-12-20",
 		Changes = {

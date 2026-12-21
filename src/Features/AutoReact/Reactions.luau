@@ -7,6 +7,7 @@ local HttpService = Services.HttpService
 local Reactions = {
 	ACTIONS = { "Parry", "Dash" },
 	data = {},
+	hitsNeeded = Config.AutoReact.HitsNeeded,
 	Changed = Signal.new(),
 }
 
@@ -32,8 +33,42 @@ local function sortMarkers(r)
 	end)
 end
 
+local function estimate(samples)
+	local spread = Config.AutoReact.SampleSpread
+	local bestT, bestCount = nil, 0
+	for _, s in ipairs(samples) do
+		local group = {}
+		for _, other in ipairs(samples) do
+			if math.abs(other - s) <= spread then
+				table.insert(group, other)
+			end
+		end
+		table.sort(group)
+		local t = group[math.ceil(#group / 2)]
+		if #group > bestCount or (#group == bestCount and t < bestT) then
+			bestT, bestCount = t, #group
+		end
+	end
+
+	return bestT, bestCount
+end
+
+local function relearn(r)
+	local t, agree = estimate(r.samples)
+	if not t then
+		return
+	end
+
+	local action = r.markers[1] and r.markers[1].action
+	r.markers = { { t = t, action = action or "Parry" } }
+	r.agree = agree
+end
+
 local function migrate(r)
 	r.samples = r.samples or {}
+	for i, s in ipairs(r.samples) do
+		r.samples[i] = tonumber(s) or 0
+	end
 	r.markers = r.markers or {}
 	if #r.markers == 0 and r.action and r.hit then
 		table.insert(r.markers, { t = r.hit, action = r.action })
@@ -47,6 +82,11 @@ local function migrate(r)
 		m.hold = nil
 	end
 	sortMarkers(r)
+	if r.learned then
+		relearn(r)
+	else
+		r.agree = nil
+	end
 	return r
 end
 
@@ -160,6 +200,7 @@ function Reactions.addMarker(id, t, action)
 	end
 	local r = ensure(id)
 	r.learned = false
+	r.agree = nil
 	local marker = { t = math.max(0, t), action = action }
 	table.insert(r.markers, marker)
 	sortMarkers(r)
@@ -179,6 +220,7 @@ function Reactions.updateMarker(id, index, fields)
 	end
 	marker.t = math.max(0, marker.t)
 	r.learned = false
+	r.agree = nil
 	sortMarkers(r)
 	changed(id)
 	return table.find(r.markers, marker)
@@ -209,11 +251,11 @@ function Reactions.addSample(id, hit, defaultAction)
 	end
 
 	if r.learned or #r.markers == 0 then
-		local sorted = table.clone(samples)
-		table.sort(sorted)
-		local action = r.markers[1] and r.markers[1].action or defaultAction
-		r.markers = { { t = sorted[math.ceil(#sorted / 2)], action = action } }
+		if #r.markers == 0 then
+			r.markers = { { t = hit, action = defaultAction } }
+		end
 		r.learned = true
+		relearn(r)
 	end
 	changed(id)
 	return r
@@ -332,6 +374,14 @@ function Reactions.clearAll()
 	changed(nil)
 end
 
+function Reactions.hitTime(r)
+	return r and #r.samples > 0 and (estimate(r.samples)) or nil
+end
+
+function Reactions.confirmed(r)
+	return not r.learned or (r.agree or 0) >= Reactions.hitsNeeded
+end
+
 function Reactions.describeMarker(m)
 	return string.format("%s %.2fs", m.action, m.t)
 end
@@ -357,7 +407,7 @@ function Reactions.describe(id)
 		text ..= " [hitbox]"
 	end
 	if r.learned then
-		text ..= " (learned)"
+		text ..= string.format(" (learned, %d hit%s)", r.agree or 0, r.agree == 1 and "" or "s")
 	end
 	return text
 end

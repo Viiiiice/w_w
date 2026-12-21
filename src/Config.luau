@@ -1,7 +1,7 @@
 return {
 	Title = "w_w",
 	ToggleKey = Enum.KeyCode.RightControl,
-	WindowSize = Vector2.new(720, 680),
+	WindowSize = Vector2.new(720, 760),
 
 	RootFolder = "w_w",
 	ConfigFolder = "w_w/v2/configs",
@@ -27,6 +27,9 @@ return {
 		LearnWindow = 1.5,
 		Cooldown = 0.08,
 		MaxSamples = 8,
+		SampleSpread = 0.06,
+		HitsNeeded = 2,
+		HoldTime = 0.35,
 		HitboxPadding = 2,
 		HitboxViewRange = 250,
 		GameHitboxForward = 0.5,

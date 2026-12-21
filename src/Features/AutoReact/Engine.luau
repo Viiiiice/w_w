@@ -9,6 +9,7 @@ local GameMoves = require("Features/AutoReact/GameMoves")
 local Players = Services.Players
 local RunService = Services.RunService
 local Stats = Services.Stats
+local ContextActionService = Services.ContextActionService
 local VirtualInputManager = Services.VirtualInputManager
 local LocalPlayer = Players.LocalPlayer
 
@@ -31,6 +32,9 @@ local Engine = {
 		useHitboxes = true,
 		hitboxPadding = Config.AutoReact.HitboxPadding,
 		facingAngle = 70,
+		holdInputs = true,
+		holdSkills = false,
+		holdTime = Config.AutoReact.HoldTime,
 		keys = table.clone(Config.AutoReact.Keys),
 	},
 	Learned = Signal.new(),
@@ -57,11 +61,29 @@ local VK = {
 	Nine = 0x39,
 }
 
+local HOLD_ACTION = "w_wHoldInputs"
+local HOLD_PRIORITY = Enum.ContextActionPriority.High.Value + 1000
+local HOLD_EARLY = 0.2
+local SKILL_KEYS = {
+	Enum.KeyCode.One,
+	Enum.KeyCode.Two,
+	Enum.KeyCode.Three,
+	Enum.KeyCode.Four,
+	Enum.KeyCode.Five,
+	Enum.KeyCode.Six,
+	Enum.KeyCode.Seven,
+	Enum.KeyCode.Eight,
+	Enum.KeyCode.Nine,
+	Enum.KeyCode.Zero
+}
+
 local smoothedPing = nil
 local pending = {}
 local watching = {}
 local watchTrove
 local lastFire = {}
+local holding = false
+local holdUntil = 0
 
 local function keyCode(name)
 	local ok, code = pcall(function()
@@ -101,6 +123,62 @@ local function release(code)
 	else
 		VirtualInputManager:SendKeyEvent(false, code, false, game)
 	end
+end
+
+local function sink()
+	return Enum.ContextActionResult.Sink
+end
+
+local function heldInputs()
+	local inputs = {
+		Enum.UserInputType.MouseButton1,
+		Enum.UserInputType.MouseButton2
+	}
+	if Engine.settings.holdSkills then
+		for _, code in SKILL_KEYS do
+			local used = false
+			for _, name in Engine.settings.keys do
+				used = used or keyCode(name) == code
+			end
+			if not used then
+				table.insert(inputs, code)
+			end
+		end
+	end
+
+	return inputs
+end
+
+local function setHolding(value)
+	if value == holding then
+		return
+	end
+
+	holding = value
+	if value then
+		ContextActionService:BindActionAtPriority(HOLD_ACTION, sink, false, HOLD_PRIORITY, table.unpack(heldInputs()))
+	else
+		ContextActionService:UnbindAction(HOLD_ACTION)
+	end
+end
+
+local function releaseHold()
+	if os.clock() >= holdUntil - 0.005 then
+		setHolding(false)
+	end
+end
+
+function Engine.hold(seconds)
+	if not Engine.settings.holdInputs or seconds <= 0 then
+		return
+	end
+
+	local untilTime = os.clock() + seconds
+	if untilTime > holdUntil then
+		holdUntil = untilTime
+		task.delay(seconds, releaseHold)
+	end
+	setHolding(true)
 end
 
 function Engine.send(action)
@@ -173,6 +251,8 @@ end
 
 local HIT_BEFORE = 0.35
 local HIT_AFTER = 0.2
+local LEARN_FACING = 100
+local LEARN_AMBIGUOUS = 3
 
 local function wasHit(model, start)
 	for _, at in ipairs(Tracker.damagedAt[model] or {}) do
@@ -183,7 +263,7 @@ local function wasHit(model, start)
 	return false
 end
 
-local function facingMe(model)
+local function facingMe(model, angle)
 	local mine = rootOf(LocalPlayer.Character)
 	local theirs = rootOf(model)
 	if not mine or not theirs then
@@ -199,7 +279,7 @@ local function facingMe(model)
 	if look.Magnitude < 0.01 then
 		return true
 	end
-	return look.Unit:Dot(offset.Unit) >= math.cos(math.rad(Engine.settings.facingAngle))
+	return look.Unit:Dot(offset.Unit) >= math.cos(math.rad(angle or Engine.settings.facingAngle))
 end
 
 local function trackSpeed(track)
@@ -209,22 +289,23 @@ local function trackSpeed(track)
 	return (ok and speed and speed > 0.01) and speed or 1
 end
 
-local function fire(w, marker)
-	local s = Engine.settings
+local function canFire(w, marker)
 	if wasHit(w.model, w.start) then
-		return
+		return false
 	end
 
-	local hit = s.useHitboxes and Reactions.hitNear(w.reaction, marker.t)
+	local hit = Engine.settings.useHitboxes and Reactions.hitNear(w.reaction, marker.t)
 	if hit then
-		if not insideHitbox(w.model, hit) then
-			return
-		end
-	elseif distanceTo(w.model) > s.range then
-		return
+		return insideHitbox(w.model, hit)
 	end
 
-	Engine.send(marker.action)
+	return distanceTo(w.model) <= Engine.settings.range
+end
+
+local function fire(w, marker)
+	if canFire(w, marker) and Engine.send(marker.action) and marker.action == "Parry" then
+		Engine.hold(Engine.settings.holdTime)
+	end
 end
 
 local function advance(w, now)
@@ -253,6 +334,13 @@ local function advance(w, now)
 
 	local lead = w.early * w.speed
 	local marker = w.markers[w.next]
+	if marker and marker.action == "Parry" and s.holdInputs and w.held ~= w.next then
+		local wait = (marker.t - lead - position) / w.speed
+		if wait <= HOLD_EARLY and canFire(w, marker) then
+			w.held = w.next
+			Engine.hold(math.max(wait, 0) + s.holdTime)
+		end
+	end
 	while marker and position >= marker.t - lead do
 		fire(w, marker)
 		w.next += 1
@@ -320,7 +408,7 @@ function Engine.reactionFor(id)
 		return fromGame or r
 	end
 
-	local ownMarkers = #r.markers > 0
+	local ownMarkers = #r.markers > 0 and Reactions.confirmed(r)
 	local ownHits = r.hits ~= nil and #r.hits > 0
 	if ownMarkers and ownHits then
 		return r
@@ -331,6 +419,7 @@ function Engine.reactionFor(id)
 		game = true,
 		realTime = not ownMarkers,
 		learned = ownMarkers and r.learned,
+		agree = ownMarkers and r.agree,
 		markers = ownMarkers and r.markers or fromGame.markers,
 		hits = ownHits and r.hits or fromGame.hits
 	}
@@ -374,7 +463,7 @@ local function onPlayed(model, track, rawId)
 	if not s.enabled then
 		return
 	end
-	if not r or #r.markers == 0 or (r.learned and not s.useLearned) then
+	if not r or #r.markers == 0 or (r.learned and not (s.useLearned and Reactions.confirmed(r))) then
 		return
 	end
 	if s.facingOnly and not facingMe(model) then
@@ -384,42 +473,56 @@ local function onPlayed(model, track, rawId)
 	watch(model, track, r, elapsed)
 end
 
+local function playingAt(track)
+	local ok, position, length = pcall(function()
+		return track.TimePosition, track.Length
+	end)
+	if not ok or not track.IsPlaying or position <= 0.02 then
+		return nil
+	end
+	if length > 0 and position > length + 0.05 then
+		return nil
+	end
+
+	return position
+end
+
 local function onDamaged()
 	local now = os.clock()
 	prune(now)
-	local best, bestDistance
+	local candidates = {}
 	for _, p in ipairs(pending) do
 		if now - p.start > 0.05 and not wasHit(p.model, p.start) and not Reactions.isIgnored(p.id) then
 			local distance = distanceTo(p.model)
-			if
-				distance <= Engine.settings.range + 6
-				and (
-					not best
-					or distance < bestDistance - 2
-					or (math.abs(distance - bestDistance) <= 2 and p.start > best.start)
-				)
-			then
-				best, bestDistance = p, distance
+			local position = distance <= Engine.settings.range + 6 and facingMe(p.model, LEARN_FACING) and playingAt(p.track)
+			if position then
+				table.insert(candidates, { pending = p, distance = distance, position = position })
 			end
+		end
+	end
+
+	local best
+	for _, c in ipairs(candidates) do
+		if
+			not best
+			or c.distance < best.distance - 2
+			or (math.abs(c.distance - best.distance) <= 2 and c.pending.start > best.pending.start)
+		then
+			best = c
 		end
 	end
 	if not best then
 		return
 	end
-
-	local hit = now - best.start
-	if best.track.IsPlaying then
-		local ok, position = pcall(function()
-			return best.track.TimePosition
-		end)
-		if ok and position and position > 0 then
-			hit = position
+	for _, c in ipairs(candidates) do
+		if c.pending.model ~= best.pending.model and c.distance - best.distance < LEARN_AMBIGUOUS then
+			return
 		end
 	end
 
-	table.remove(pending, table.find(pending, best))
-	local r = Reactions.addSample(best.id, hit, Engine.settings.learnAction)
-	Engine.Learned:Fire(best.id, r)
+	table.remove(pending, table.find(pending, best.pending))
+	local r = Reactions.addSample(best.pending.id, best.position, Engine.settings.learnAction)
+	Engine.Learned:Fire(best.pending.id, r)
 end
 
 local function watchCharacter(charTrove, character)
@@ -467,6 +570,8 @@ function Engine.start(trove)
 
 	trove:Add(function()
 		running = false
+		holdUntil = 0
+		setHolding(false)
 		HitboxView.clear()
 		table.clear(pending)
 		table.clear(watching)

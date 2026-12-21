@@ -1,4 +1,4 @@
--- w_w v2 build 6b73a51, bundled by build.py. Edit src/ instead.
+-- w_w v2 build fa1fbfe, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -22,6 +22,17 @@ end
 
 __modules["Changelog"] = function()
 return {
+	{
+		Version = "2.2.3",
+		Date = "2026-12-20",
+		Changes = {
+			"Auto react: new setting blocks your M1 and right click while a parry is about to go out (skill keys 1-0 optional)",
+			"Learn only counts a hit from an attacker facing you whose animation is still playing, and skips it when two attackers are equally close",
+			"Learned timings use the hits that agree and wait for 2 matching hits before reacting (setting)",
+			"Preview shows where hits landed on the timeline and warns when a parry marker sits after them",
+			"Default window is taller so the new Auto react settings fit without scrolling"
+		}
+	},
 	{
 		Version = "2.2.2",
 		Date = "2026-12-20",
@@ -109,7 +120,7 @@ __modules["Config"] = function()
 return {
 	Title = "w_w",
 	ToggleKey = Enum.KeyCode.RightControl,
-	WindowSize = Vector2.new(720, 680),
+	WindowSize = Vector2.new(720, 760),
 
 	RootFolder = "w_w",
 	ConfigFolder = "w_w/v2/configs",
@@ -135,6 +146,9 @@ return {
 		LearnWindow = 1.5,
 		Cooldown = 0.08,
 		MaxSamples = 8,
+		SampleSpread = 0.06,
+		HitsNeeded = 2,
+		HoldTime = 0.35,
 		HitboxPadding = 2,
 		HitboxViewRange = 250,
 		GameHitboxForward = 0.5,
@@ -1143,6 +1157,40 @@ local function refreshTicks(markers)
 	for i = #markers + 1, #ui.ticks do
 		ui.ticks[i].line.Visible = false
 	end
+
+	local r = state.entry and Reactions.get(state.entry.id)
+	local samples = r and r.samples or {}
+	for i, t in ipairs(samples) do
+		local tick = ui.sampleTicks[i]
+		if not tick then
+			tick = new("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0),
+				Size = UDim2.new(0, 2, 0.35, 0),
+				BackgroundColor3 = Color3.new(1, 1, 1),
+				BackgroundTransparency = 0.3,
+				BorderSizePixel = 0,
+				ZIndex = 3,
+				Parent = ui.timelineInner,
+			})
+			ui.sampleTicks[i] = tick
+		end
+		tick.Visible = length > 0
+		tick.Position = UDim2.fromScale(length > 0 and math.clamp(t / length, 0, 1) or 0, 0)
+	end
+	for i = #samples + 1, #ui.sampleTicks do
+		ui.sampleTicks[i].Visible = false
+	end
+end
+
+local function lateBy(markers, landed)
+	local worst = 0
+	for _, m in ipairs(markers) do
+		if m.action == "Parry" then
+			worst = math.max(worst, m.t - landed)
+		end
+	end
+
+	return worst > 0.03 and worst or nil
 end
 
 local function refreshMarkers()
@@ -1183,10 +1231,18 @@ local function refreshMarkers()
 		ui.markerInfo.Text = "Ignored: never reacted to."
 	elseif #markers == 0 then
 		ui.markerInfo.Text = "Right-click the timeline to add one."
+	elseif r and r.learned and Reactions.confirmed(r) then
+		ui.markerInfo.Text = string.format("Learned: %d of %d hits landed at %.2fs.", r.agree or 0, #r.samples, markers[1].t)
 	elseif r and r.learned then
-		ui.markerInfo.Text = string.format("Learned from %d hit(s).", #r.samples)
+		ui.markerInfo.Text = string.format("Learned from %d hit(s). Reacts once %d hits match.", #r.samples, Reactions.hitsNeeded)
 	else
-		ui.markerInfo.Text = string.format("%d marker(s).", #markers)
+		local landed = Reactions.hitTime(r)
+		local late = landed and lateBy(markers, landed)
+		if late then
+			ui.markerInfo.Text = string.format("Hits land at %.2fs, this parry is %d ms later, so it will be late.", landed, math.floor(late * 1000 + 0.5))
+		else
+			ui.markerInfo.Text = string.format("%d marker(s).", #markers)
+		end
 	end
 
 	refreshTicks(markers)
@@ -1634,6 +1690,15 @@ local function markerMenu(point, index)
 			})
 		end
 	end
+	local landed = Reactions.hitTime(state.entry and Reactions.get(state.entry.id))
+	if landed and math.abs(landed - m.t) > 0.005 then
+		table.insert(items, {
+			text = string.format("Move to where hits land (%.2fs)", landed),
+			run = function()
+				editSelected({ t = landed })
+			end,
+		})
+	end
 	table.insert(items, { separator = true })
 	table.insert(items, {
 		text = "Add hitbox here",
@@ -2028,6 +2093,7 @@ local function build()
 		Parent = ui.timelineInner,
 	})
 	ui.ticks = {}
+	ui.sampleTicks = {}
 	ui.hitTicks = {}
 
 	local function seek(x)
@@ -2207,14 +2273,17 @@ local function build()
 		end
 	end)
 
-	ui.markerList = scrollList(markers, UDim2.fromOffset(0, 77), UDim2.new(1, 0, 1, -145))
+	ui.markerList = scrollList(markers, UDim2.fromOffset(0, 77), UDim2.new(1, 0, 1, -159))
 	ui.markerRows = {}
 
 	ui.markerInfo = label({
-		Size = UDim2.new(1, 0, 0, 16),
-		Position = UDim2.new(0, 0, 1, -64),
+		Size = UDim2.new(1, 0, 0, 30),
+		Position = UDim2.new(0, 0, 1, -78),
 		Text = "",
 		TextSize = 12,
+		TextWrapped = true,
+		TextTruncate = Enum.TextTruncate.None,
+		TextYAlignment = Enum.TextYAlignment.Top,
 		ColorKey = "DisabledTextColor",
 		Parent = markers,
 	})
@@ -3311,6 +3380,7 @@ local GameMoves = require("Features/AutoReact/GameMoves")
 local Players = Services.Players
 local RunService = Services.RunService
 local Stats = Services.Stats
+local ContextActionService = Services.ContextActionService
 local VirtualInputManager = Services.VirtualInputManager
 local LocalPlayer = Players.LocalPlayer
 
@@ -3333,6 +3403,9 @@ local Engine = {
 		useHitboxes = true,
 		hitboxPadding = Config.AutoReact.HitboxPadding,
 		facingAngle = 70,
+		holdInputs = true,
+		holdSkills = false,
+		holdTime = Config.AutoReact.HoldTime,
 		keys = table.clone(Config.AutoReact.Keys),
 	},
 	Learned = Signal.new(),
@@ -3359,11 +3432,29 @@ local VK = {
 	Nine = 0x39,
 }
 
+local HOLD_ACTION = "w_wHoldInputs"
+local HOLD_PRIORITY = Enum.ContextActionPriority.High.Value + 1000
+local HOLD_EARLY = 0.2
+local SKILL_KEYS = {
+	Enum.KeyCode.One,
+	Enum.KeyCode.Two,
+	Enum.KeyCode.Three,
+	Enum.KeyCode.Four,
+	Enum.KeyCode.Five,
+	Enum.KeyCode.Six,
+	Enum.KeyCode.Seven,
+	Enum.KeyCode.Eight,
+	Enum.KeyCode.Nine,
+	Enum.KeyCode.Zero
+}
+
 local smoothedPing = nil
 local pending = {}
 local watching = {}
 local watchTrove
 local lastFire = {}
+local holding = false
+local holdUntil = 0
 
 local function keyCode(name)
 	local ok, code = pcall(function()
@@ -3403,6 +3494,62 @@ local function release(code)
 	else
 		VirtualInputManager:SendKeyEvent(false, code, false, game)
 	end
+end
+
+local function sink()
+	return Enum.ContextActionResult.Sink
+end
+
+local function heldInputs()
+	local inputs = {
+		Enum.UserInputType.MouseButton1,
+		Enum.UserInputType.MouseButton2
+	}
+	if Engine.settings.holdSkills then
+		for _, code in SKILL_KEYS do
+			local used = false
+			for _, name in Engine.settings.keys do
+				used = used or keyCode(name) == code
+			end
+			if not used then
+				table.insert(inputs, code)
+			end
+		end
+	end
+
+	return inputs
+end
+
+local function setHolding(value)
+	if value == holding then
+		return
+	end
+
+	holding = value
+	if value then
+		ContextActionService:BindActionAtPriority(HOLD_ACTION, sink, false, HOLD_PRIORITY, table.unpack(heldInputs()))
+	else
+		ContextActionService:UnbindAction(HOLD_ACTION)
+	end
+end
+
+local function releaseHold()
+	if os.clock() >= holdUntil - 0.005 then
+		setHolding(false)
+	end
+end
+
+function Engine.hold(seconds)
+	if not Engine.settings.holdInputs or seconds <= 0 then
+		return
+	end
+
+	local untilTime = os.clock() + seconds
+	if untilTime > holdUntil then
+		holdUntil = untilTime
+		task.delay(seconds, releaseHold)
+	end
+	setHolding(true)
 end
 
 function Engine.send(action)
@@ -3475,6 +3622,8 @@ end
 
 local HIT_BEFORE = 0.35
 local HIT_AFTER = 0.2
+local LEARN_FACING = 100
+local LEARN_AMBIGUOUS = 3
 
 local function wasHit(model, start)
 	for _, at in ipairs(Tracker.damagedAt[model] or {}) do
@@ -3485,7 +3634,7 @@ local function wasHit(model, start)
 	return false
 end
 
-local function facingMe(model)
+local function facingMe(model, angle)
 	local mine = rootOf(LocalPlayer.Character)
 	local theirs = rootOf(model)
 	if not mine or not theirs then
@@ -3501,7 +3650,7 @@ local function facingMe(model)
 	if look.Magnitude < 0.01 then
 		return true
 	end
-	return look.Unit:Dot(offset.Unit) >= math.cos(math.rad(Engine.settings.facingAngle))
+	return look.Unit:Dot(offset.Unit) >= math.cos(math.rad(angle or Engine.settings.facingAngle))
 end
 
 local function trackSpeed(track)
@@ -3511,22 +3660,23 @@ local function trackSpeed(track)
 	return (ok and speed and speed > 0.01) and speed or 1
 end
 
-local function fire(w, marker)
-	local s = Engine.settings
+local function canFire(w, marker)
 	if wasHit(w.model, w.start) then
-		return
+		return false
 	end
 
-	local hit = s.useHitboxes and Reactions.hitNear(w.reaction, marker.t)
+	local hit = Engine.settings.useHitboxes and Reactions.hitNear(w.reaction, marker.t)
 	if hit then
-		if not insideHitbox(w.model, hit) then
-			return
-		end
-	elseif distanceTo(w.model) > s.range then
-		return
+		return insideHitbox(w.model, hit)
 	end
 
-	Engine.send(marker.action)
+	return distanceTo(w.model) <= Engine.settings.range
+end
+
+local function fire(w, marker)
+	if canFire(w, marker) and Engine.send(marker.action) and marker.action == "Parry" then
+		Engine.hold(Engine.settings.holdTime)
+	end
 end
 
 local function advance(w, now)
@@ -3555,6 +3705,13 @@ local function advance(w, now)
 
 	local lead = w.early * w.speed
 	local marker = w.markers[w.next]
+	if marker and marker.action == "Parry" and s.holdInputs and w.held ~= w.next then
+		local wait = (marker.t - lead - position) / w.speed
+		if wait <= HOLD_EARLY and canFire(w, marker) then
+			w.held = w.next
+			Engine.hold(math.max(wait, 0) + s.holdTime)
+		end
+	end
 	while marker and position >= marker.t - lead do
 		fire(w, marker)
 		w.next += 1
@@ -3622,7 +3779,7 @@ function Engine.reactionFor(id)
 		return fromGame or r
 	end
 
-	local ownMarkers = #r.markers > 0
+	local ownMarkers = #r.markers > 0 and Reactions.confirmed(r)
 	local ownHits = r.hits ~= nil and #r.hits > 0
 	if ownMarkers and ownHits then
 		return r
@@ -3633,6 +3790,7 @@ function Engine.reactionFor(id)
 		game = true,
 		realTime = not ownMarkers,
 		learned = ownMarkers and r.learned,
+		agree = ownMarkers and r.agree,
 		markers = ownMarkers and r.markers or fromGame.markers,
 		hits = ownHits and r.hits or fromGame.hits
 	}
@@ -3676,7 +3834,7 @@ local function onPlayed(model, track, rawId)
 	if not s.enabled then
 		return
 	end
-	if not r or #r.markers == 0 or (r.learned and not s.useLearned) then
+	if not r or #r.markers == 0 or (r.learned and not (s.useLearned and Reactions.confirmed(r))) then
 		return
 	end
 	if s.facingOnly and not facingMe(model) then
@@ -3686,42 +3844,56 @@ local function onPlayed(model, track, rawId)
 	watch(model, track, r, elapsed)
 end
 
+local function playingAt(track)
+	local ok, position, length = pcall(function()
+		return track.TimePosition, track.Length
+	end)
+	if not ok or not track.IsPlaying or position <= 0.02 then
+		return nil
+	end
+	if length > 0 and position > length + 0.05 then
+		return nil
+	end
+
+	return position
+end
+
 local function onDamaged()
 	local now = os.clock()
 	prune(now)
-	local best, bestDistance
+	local candidates = {}
 	for _, p in ipairs(pending) do
 		if now - p.start > 0.05 and not wasHit(p.model, p.start) and not Reactions.isIgnored(p.id) then
 			local distance = distanceTo(p.model)
-			if
-				distance <= Engine.settings.range + 6
-				and (
-					not best
-					or distance < bestDistance - 2
-					or (math.abs(distance - bestDistance) <= 2 and p.start > best.start)
-				)
-			then
-				best, bestDistance = p, distance
+			local position = distance <= Engine.settings.range + 6 and facingMe(p.model, LEARN_FACING) and playingAt(p.track)
+			if position then
+				table.insert(candidates, { pending = p, distance = distance, position = position })
 			end
+		end
+	end
+
+	local best
+	for _, c in ipairs(candidates) do
+		if
+			not best
+			or c.distance < best.distance - 2
+			or (math.abs(c.distance - best.distance) <= 2 and c.pending.start > best.pending.start)
+		then
+			best = c
 		end
 	end
 	if not best then
 		return
 	end
-
-	local hit = now - best.start
-	if best.track.IsPlaying then
-		local ok, position = pcall(function()
-			return best.track.TimePosition
-		end)
-		if ok and position and position > 0 then
-			hit = position
+	for _, c in ipairs(candidates) do
+		if c.pending.model ~= best.pending.model and c.distance - best.distance < LEARN_AMBIGUOUS then
+			return
 		end
 	end
 
-	table.remove(pending, table.find(pending, best))
-	local r = Reactions.addSample(best.id, hit, Engine.settings.learnAction)
-	Engine.Learned:Fire(best.id, r)
+	table.remove(pending, table.find(pending, best.pending))
+	local r = Reactions.addSample(best.pending.id, best.position, Engine.settings.learnAction)
+	Engine.Learned:Fire(best.pending.id, r)
 end
 
 local function watchCharacter(charTrove, character)
@@ -3769,6 +3941,8 @@ function Engine.start(trove)
 
 	trove:Add(function()
 		running = false
+		holdUntil = 0
+		setHolding(false)
 		HitboxView.clear()
 		table.clear(pending)
 		table.clear(watching)
@@ -4115,6 +4289,7 @@ local HttpService = Services.HttpService
 local Reactions = {
 	ACTIONS = { "Parry", "Dash" },
 	data = {},
+	hitsNeeded = Config.AutoReact.HitsNeeded,
 	Changed = Signal.new(),
 }
 
@@ -4140,8 +4315,42 @@ local function sortMarkers(r)
 	end)
 end
 
+local function estimate(samples)
+	local spread = Config.AutoReact.SampleSpread
+	local bestT, bestCount = nil, 0
+	for _, s in ipairs(samples) do
+		local group = {}
+		for _, other in ipairs(samples) do
+			if math.abs(other - s) <= spread then
+				table.insert(group, other)
+			end
+		end
+		table.sort(group)
+		local t = group[math.ceil(#group / 2)]
+		if #group > bestCount or (#group == bestCount and t < bestT) then
+			bestT, bestCount = t, #group
+		end
+	end
+
+	return bestT, bestCount
+end
+
+local function relearn(r)
+	local t, agree = estimate(r.samples)
+	if not t then
+		return
+	end
+
+	local action = r.markers[1] and r.markers[1].action
+	r.markers = { { t = t, action = action or "Parry" } }
+	r.agree = agree
+end
+
 local function migrate(r)
 	r.samples = r.samples or {}
+	for i, s in ipairs(r.samples) do
+		r.samples[i] = tonumber(s) or 0
+	end
 	r.markers = r.markers or {}
 	if #r.markers == 0 and r.action and r.hit then
 		table.insert(r.markers, { t = r.hit, action = r.action })
@@ -4155,6 +4364,11 @@ local function migrate(r)
 		m.hold = nil
 	end
 	sortMarkers(r)
+	if r.learned then
+		relearn(r)
+	else
+		r.agree = nil
+	end
 	return r
 end
 
@@ -4268,6 +4482,7 @@ function Reactions.addMarker(id, t, action)
 	end
 	local r = ensure(id)
 	r.learned = false
+	r.agree = nil
 	local marker = { t = math.max(0, t), action = action }
 	table.insert(r.markers, marker)
 	sortMarkers(r)
@@ -4287,6 +4502,7 @@ function Reactions.updateMarker(id, index, fields)
 	end
 	marker.t = math.max(0, marker.t)
 	r.learned = false
+	r.agree = nil
 	sortMarkers(r)
 	changed(id)
 	return table.find(r.markers, marker)
@@ -4317,11 +4533,11 @@ function Reactions.addSample(id, hit, defaultAction)
 	end
 
 	if r.learned or #r.markers == 0 then
-		local sorted = table.clone(samples)
-		table.sort(sorted)
-		local action = r.markers[1] and r.markers[1].action or defaultAction
-		r.markers = { { t = sorted[math.ceil(#sorted / 2)], action = action } }
+		if #r.markers == 0 then
+			r.markers = { { t = hit, action = defaultAction } }
+		end
 		r.learned = true
+		relearn(r)
 	end
 	changed(id)
 	return r
@@ -4440,6 +4656,14 @@ function Reactions.clearAll()
 	changed(nil)
 end
 
+function Reactions.hitTime(r)
+	return r and #r.samples > 0 and (estimate(r.samples)) or nil
+end
+
+function Reactions.confirmed(r)
+	return not r.learned or (r.agree or 0) >= Reactions.hitsNeeded
+end
+
 function Reactions.describeMarker(m)
 	return string.format("%s %.2fs", m.action, m.t)
 end
@@ -4465,7 +4689,7 @@ function Reactions.describe(id)
 		text ..= " [hitbox]"
 	end
 	if r.learned then
-		text ..= " (learned)"
+		text ..= string.format(" (learned, %d hit%s)", r.agree or 0, r.agree == 1 and "" or "s")
 	end
 	return text
 end
@@ -4549,6 +4773,37 @@ function AutoReact.build(Tab, ctx)
 		Default = settings.cancelOnFeint,
 		Callback = function(value)
 			settings.cancelOnFeint = value
+		end,
+	})
+
+	Main:AddToggle({
+		Text = "Block my attacks while parrying",
+		Flag = "ReactHoldInputs",
+		Default = settings.holdInputs,
+		Callback = function(value)
+			settings.holdInputs = value
+		end,
+	})
+
+	Main:AddToggle({
+		Text = "Also block skill keys 1-0",
+		Flag = "ReactHoldSkills",
+		Default = settings.holdSkills,
+		Callback = function(value)
+			settings.holdSkills = value
+		end,
+	})
+
+	Main:AddSlider({
+		Text = "Block after parry",
+		Flag = "ReactHoldTime",
+		Suffix = " ms",
+		Default = math.floor(settings.holdTime * 1000),
+		Min = 100,
+		Max = 1000,
+		Step = 10,
+		Callback = function(value)
+			settings.holdTime = value / 1000
 		end,
 	})
 
@@ -4799,6 +5054,18 @@ function AutoReact.build(Tab, ctx)
 		Step = 0.1,
 		Callback = function(value)
 			settings.learnWindow = value
+		end,
+	})
+
+	Learn:AddSlider({
+		Text = "Matching hits to react",
+		Flag = "ReactHitsNeeded",
+		Default = Reactions.hitsNeeded,
+		Min = 1,
+		Max = 5,
+		Step = 1,
+		Callback = function(value)
+			Reactions.hitsNeeded = value
 		end,
 	})
 
@@ -11498,7 +11765,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "6b73a51"
+	Id = "fa1fbfe"
 }
 end
 
