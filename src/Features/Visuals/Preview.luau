@@ -7,6 +7,7 @@ local OUTLINE = Color3.new(0, 0, 0)
 local BAR_BACK = Color3.fromRGB(15, 15, 15)
 local HEALTH = 0.7
 local POSTURE = 0.4
+local LIMB_SAMPLE = { 1, 0.55, 0.8, 0.2 }
 local FIGURE_TOP = 78
 local FIGURE_HEIGHT = 124
 local WIDTH_RATIO = 0.55
@@ -14,13 +15,11 @@ local WIDTH_RATIO = 0.55
 local SAMPLES = {
 	Players = {
 		name = "Player",
-		info = "35m  Katana",
-		limbs = "Limbs 3.4"
+		info = "35m  Katana"
 	},
 	NPCs = {
 		name = "Bandit",
-		info = "35m  Water",
-		limbs = "Limbs 1.2"
+		info = "35m  Water"
 	}
 }
 
@@ -216,14 +215,14 @@ function Preview.build(Box, trove)
 		if #info > 0 then
 			table.insert(stack, { kind = "text", text = table.concat(info, "  "), color = Color3.new(1, 1, 1) })
 		end
-		if opts.limbs then
-			table.insert(stack, { kind = "text", text = sample.limbs, color = Color3.new(1, 1, 1) })
-		end
 		if opts.health then
 			table.insert(stack, { kind = "bar", height = 3, fraction = HEALTH, color = Esp.healthColor(HEALTH) })
 		end
 		if opts.posture then
 			table.insert(stack, { kind = "bar", height = 2, fraction = POSTURE, color = settings.colors.posture })
+		end
+		if opts.limbs then
+			table.insert(stack, { kind = "limbs" })
 		end
 
 		local y = FIGURE_TOP - 6
@@ -233,6 +232,12 @@ function Preview.build(Box, trove)
 				y -= item.height + 2
 				local back = rect(overlay, centerX - 35, y, 70, item.height + 2, BAR_BACK, 0.25)
 				rect(back, 1, 1, math.round(68 * item.fraction), item.height, item.color)
+			elseif item.kind == "limbs" then
+				y -= 9
+				for i, fraction in LIMB_SAMPLE do
+					local back = rect(overlay, centerX - 35 + (i - 1) % 2 * 36, y + (i - 1) // 2 * 5, 34, 4, BAR_BACK, 0.25)
+					rect(back, 1, 1, math.round(32 * fraction), 2, Esp.healthColor(fraction))
+				end
 			else
 				local size = settings.textSize
 				y -= size + 2

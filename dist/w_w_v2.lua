@@ -1,4 +1,4 @@
--- w_w v2 build bb5f678, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 6b73a51, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -22,6 +22,14 @@ end
 
 __modules["Changelog"] = function()
 return {
+	{
+		Version = "2.2.2",
+		Date = "2026-12-20",
+		Changes = {
+			"ESP: Limb health shows a demon's four limb health bars (arms on top, legs below)",
+			"Removed the limb break numbers it showed before"
+		}
+	},
 	{
 		Version = "2.2.1",
 		Date = "2026-12-20",
@@ -5208,11 +5216,14 @@ local LocalPlayer = Players.LocalPlayer
 local UPDATE_INTERVAL = 0.2
 local LOW_HEALTH = Color3.fromRGB(230, 60, 60)
 local BAR_BACK = Color3.fromRGB(15, 15, 15)
+local LIMB_VALUE = "LIMB_HEALTH"
+local LIMB_WIDTH = 34
+local LIMB_GAP = 2
 local LIMBS = {
-	{ "LeftArm", "LA" },
-	{ "RightArm", "RA" },
-	{ "LeftLeg", "LL" },
-	{ "RightLeg", "RL" }
+	"LeftUpperArm",
+	"RightUpperArm",
+	"LeftUpperLeg",
+	"RightUpperLeg"
 }
 
 local function group(enabled, color)
@@ -5375,9 +5386,38 @@ local function text(parent, order)
 	})
 end
 
+local function limbGrid(parent, order)
+	local grid = create("Frame", {
+		Size = UDim2.fromOffset(LIMB_WIDTH * 2 + LIMB_GAP, 9),
+		BackgroundTransparency = 1,
+		Visible = false,
+		LayoutOrder = order,
+		Parent = parent
+	})
+	local fills = {}
+	for i in LIMBS do
+		local back = create("Frame", {
+			Position = UDim2.fromOffset((i - 1) % 2 * (LIMB_WIDTH + LIMB_GAP), (i - 1) // 2 * 5),
+			Size = UDim2.fromOffset(LIMB_WIDTH, 4),
+			BackgroundColor3 = BAR_BACK,
+			BackgroundTransparency = 0.25,
+			BorderSizePixel = 0,
+			Parent = grid
+		})
+		fills[i] = create("Frame", {
+			Position = UDim2.fromOffset(1, 1),
+			Size = UDim2.new(1, -2, 0, 2),
+			BorderSizePixel = 0,
+			Parent = back
+		})
+	end
+
+	return grid, fills
+end
+
 local function setFill(fill, fraction, full, low)
 	fraction = math.clamp(fraction, 0, 1)
-	fill.Size = UDim2.new(fraction, -2, 0, fill.Size.Y.Offset)
+	fill.Size = UDim2.new(fraction, -2 * fraction, 0, fill.Size.Y.Offset)
 	fill.BackgroundColor3 = low and low:Lerp(full, fraction) or full
 end
 
@@ -5398,34 +5438,31 @@ local function updatePosture(entry)
 	setFill(entry.postureFill, max > 0 and p.Value / max or 0, settings.colors.posture)
 end
 
-local function limbText(model)
-	local labels = {}
-	local first
-	local same = true
-
-	for _, limb in LIMBS do
-		local value = model:GetAttribute("SlayerLimbBreak_" .. limb[1])
-		if type(value) == "number" then
-			local shown = string.format("%.1f", value)
-			first = first or shown
-			same = same and shown == first
-			table.insert(labels, limb[2] .. " " .. shown)
-		end
+local function limbFraction(model, name)
+	local part = model:FindFirstChild(name)
+	local value = part and part:FindFirstChild(LIMB_VALUE)
+	if not value or not value:IsA("DoubleConstrainedValue") then
+		return nil
 	end
 
-	if #labels == #LIMBS and same then
-		return "Limbs " .. first
-	end
-
-	return table.concat(labels, " ")
+	return if value.MaxValue > 0 then value.Value / value.MaxValue else 0
 end
 
 local function updateLimbs(entry)
-	local limbs = if entry.opts.limbs then limbText(entry.model) else ""
-	entry.limbs.Visible = limbs ~= ""
-	if entry.limbs.Text ~= limbs then
-		entry.limbs.Text = limbs
+	local fractions = entry.limbFractions
+	for i, name in LIMBS do
+		local fraction = limbFraction(entry.model, name)
+		if fraction then
+			entry.hasLimbs = true
+		end
+		fraction = fraction or 0
+		if fractions[i] ~= fraction then
+			fractions[i] = fraction
+			setFill(entry.limbFills[i], fraction, settings.colors.health, LOW_HEALTH)
+		end
 	end
+
+	entry.limbGrid.Visible = entry.opts.limbs and entry.hasLimbs
 end
 
 local function updateInfo(entry)
@@ -5458,7 +5495,7 @@ local function style(entry)
 	entry.healthBar.Visible = opts.health
 	entry.gui.MaxDistance = settings.range
 	entry.gui.Enabled = opts.names or opts.distance or opts.weapon or opts.health or opts.posture or opts.limbs
-	for _, label in { entry.name, entry.info, entry.limbs } do
+	for _, label in { entry.name, entry.info } do
 		label.TextSize = settings.textSize
 		label.Size = UDim2.new(1, 0, 0, settings.textSize + 2)
 	end
@@ -5472,6 +5509,7 @@ local function style(entry)
 	updateHealth(entry)
 	updatePosture(entry)
 	updateInfo(entry)
+	table.clear(entry.limbFractions)
 	updateLimbs(entry)
 end
 
@@ -5546,12 +5584,14 @@ local function addEntry(model)
 		trove = entryTrove,
 		distance = math.huge,
 		postureValue = model:FindFirstChild("Posture"),
+		limbFractions = {},
+		hasLimbs = false,
 		name = text(gui, 1),
-		info = text(gui, 2),
-		limbs = text(gui, 3)
+		info = text(gui, 2)
 	}
-	entry.healthBar, entry.healthFill = bar(gui, 4, 3)
-	entry.postureBar, entry.postureFill = bar(gui, 5, 2)
+	entry.healthBar, entry.healthFill = bar(gui, 3, 3)
+	entry.postureBar, entry.postureFill = bar(gui, 4, 2)
+	entry.limbGrid, entry.limbFills = limbGrid(gui, 5)
 
 	entryTrove:Connect(humanoid.HealthChanged, function()
 		updateHealth(entry)
@@ -5564,11 +5604,6 @@ local function addEntry(model)
 			updatePosture(entry)
 		end)
 	end
-	entryTrove:Connect(model.AttributeChanged, function(name)
-		if entry.opts.limbs and string.find(name, "SlayerLimbBreak_", 1, true) and not string.find(name, "LastHit", 1, true) then
-			updateLimbs(entry)
-		end
-	end)
 	entryTrove:Connect(model.AncestryChanged, function(_, parent)
 		if not parent then
 			removeEntry(model)
@@ -5624,6 +5659,10 @@ local function step(dt)
 			updateInfo(entry)
 		end
 		entry.distance = distance
+
+		if entry.opts.limbs and inRange then
+			updateLimbs(entry)
+		end
 
 		if entry.opts.chams and inRange then
 			table.insert(near, entry)
@@ -5752,6 +5791,7 @@ local OUTLINE = Color3.new(0, 0, 0)
 local BAR_BACK = Color3.fromRGB(15, 15, 15)
 local HEALTH = 0.7
 local POSTURE = 0.4
+local LIMB_SAMPLE = { 1, 0.55, 0.8, 0.2 }
 local FIGURE_TOP = 78
 local FIGURE_HEIGHT = 124
 local WIDTH_RATIO = 0.55
@@ -5759,13 +5799,11 @@ local WIDTH_RATIO = 0.55
 local SAMPLES = {
 	Players = {
 		name = "Player",
-		info = "35m  Katana",
-		limbs = "Limbs 3.4"
+		info = "35m  Katana"
 	},
 	NPCs = {
 		name = "Bandit",
-		info = "35m  Water",
-		limbs = "Limbs 1.2"
+		info = "35m  Water"
 	}
 }
 
@@ -5961,14 +5999,14 @@ function Preview.build(Box, trove)
 		if #info > 0 then
 			table.insert(stack, { kind = "text", text = table.concat(info, "  "), color = Color3.new(1, 1, 1) })
 		end
-		if opts.limbs then
-			table.insert(stack, { kind = "text", text = sample.limbs, color = Color3.new(1, 1, 1) })
-		end
 		if opts.health then
 			table.insert(stack, { kind = "bar", height = 3, fraction = HEALTH, color = Esp.healthColor(HEALTH) })
 		end
 		if opts.posture then
 			table.insert(stack, { kind = "bar", height = 2, fraction = POSTURE, color = settings.colors.posture })
+		end
+		if opts.limbs then
+			table.insert(stack, { kind = "limbs" })
 		end
 
 		local y = FIGURE_TOP - 6
@@ -5978,6 +6016,12 @@ function Preview.build(Box, trove)
 				y -= item.height + 2
 				local back = rect(overlay, centerX - 35, y, 70, item.height + 2, BAR_BACK, 0.25)
 				rect(back, 1, 1, math.round(68 * item.fraction), item.height, item.color)
+			elseif item.kind == "limbs" then
+				y -= 9
+				for i, fraction in LIMB_SAMPLE do
+					local back = rect(overlay, centerX - 35 + (i - 1) % 2 * 36, y + (i - 1) // 2 * 5, 34, 4, BAR_BACK, 0.25)
+					rect(back, 1, 1, math.round(32 * fraction), 2, Esp.healthColor(fraction))
+				end
 			else
 				local size = settings.textSize
 				y -= size + 2
@@ -6081,7 +6125,7 @@ local function groupBox(Tab, side, title, prefix, colorFlag, opts)
 		{ "Weapon / breathing", "Weapon", "weapon" },
 		{ "Health bar", "Health", "health" },
 		{ "Posture bar", "Posture", "posture" },
-		{ "Limb break", "Limbs", "limbs" },
+		{ "Limb health", "Limbs", "limbs" },
 		{ "Outline", "Chams", "chams" },
 	} do
 		Box:AddToggle({
@@ -11454,7 +11498,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "bb5f678"
+	Id = "6b73a51"
 }
 end
 

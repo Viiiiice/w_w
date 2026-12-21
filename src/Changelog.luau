@@ -1,5 +1,13 @@
 return {
 	{
+		Version = "2.2.2",
+		Date = "2026-12-20",
+		Changes = {
+			"ESP: Limb health shows a demon's four limb health bars (arms on top, legs below)",
+			"Removed the limb break numbers it showed before"
+		}
+	},
+	{
 		Version = "2.2.1",
 		Date = "2026-12-20",
 		Changes = {

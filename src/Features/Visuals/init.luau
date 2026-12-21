@@ -44,7 +44,7 @@ local function groupBox(Tab, side, title, prefix, colorFlag, opts)
 		{ "Weapon / breathing", "Weapon", "weapon" },
 		{ "Health bar", "Health", "health" },
 		{ "Posture bar", "Posture", "posture" },
-		{ "Limb break", "Limbs", "limbs" },
+		{ "Limb health", "Limbs", "limbs" },
 		{ "Outline", "Chams", "chams" },
 	} do
 		Box:AddToggle({
