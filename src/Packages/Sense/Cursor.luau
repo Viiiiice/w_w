@@ -60,12 +60,20 @@ local function drawRows(parent, rows, color, zIndex)
 	return frames
 end
 
-function Cursor.attach(library, gui)
+function Cursor.attach(library, parent)
+	local gui = library._trove:Add(Util.create("ScreenGui", {
+		Name = "SenseCursor",
+		ResetOnSpawn = false,
+		IgnoreGuiInset = true,
+		DisplayOrder = 100000,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		Parent = parent
+	}))
+
 	local container = Util.create("Frame", {
 		Name = "Cursor",
 		Size = UDim2.fromOffset(0, 0),
 		BackgroundTransparency = 1,
-		ZIndex = 10000,
 		Visible = false,
 		Parent = gui
 	})

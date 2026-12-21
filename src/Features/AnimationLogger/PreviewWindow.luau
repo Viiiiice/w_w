@@ -1780,6 +1780,9 @@ function PreviewWindow.open()
 		uiTrove:Set("render", RunService.RenderStepped:Connect(step))
 	end
 	gui.Enabled = true
+	if library then
+		library:SetExternalOpen(PreviewWindow, true)
+	end
 	state.listDirty = true
 	state.markersDirty = true
 	state.hitsDirty = true
@@ -1813,6 +1816,9 @@ function PreviewWindow.close()
 	end
 	closeMenu()
 	gui.Enabled = false
+	if library then
+		library:SetExternalOpen(PreviewWindow, false)
+	end
 	state.entry = nil
 	state.markerIndex = nil
 	state.hitIndex = nil

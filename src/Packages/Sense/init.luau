@@ -59,6 +59,7 @@ local Library = {
 
 	_modal = nil :: TextButton?,
 	_cursor = nil :: ((boolean) -> ())?,
+	_external = {} :: {[any]: boolean},
 	_popup = nil :: Popup?,
 	_watermark = nil :: any,
 	_trove = Trove.new(),
@@ -112,8 +113,6 @@ function Library:GetGui(): ScreenGui
 		Parent = gui,
 	})
 
-	self._cursor = Cursor.attach(self, gui)
-
 	self:Connect(UserInputService.InputBegan, function(input: InputObject)
 		if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
 			return
@@ -130,6 +129,8 @@ function Library:GetGui(): ScreenGui
 
 	gui.Parent = self.GuiParent or player:WaitForChild("PlayerGui")
 	self.Gui = gui
+	self._cursor = Cursor.attach(self, gui.Parent)
+	self:UpdateModal()
 
 	return gui
 end
@@ -157,8 +158,17 @@ function Library:IsPopupOpen(frame: GuiObject): boolean
 	return popup ~= nil and popup.Frame == frame
 end
 
+function Library:SetExternalOpen(key: any, open: boolean)
+	if self.Unloaded then
+		return
+	end
+
+	self._external[key] = open or nil
+	self:UpdateModal()
+end
+
 function Library:UpdateModal()
-	local anyVisible = false
+	local anyVisible = next(self._external) ~= nil
 	for _, window in self.Windows do
 		if window.Visible then
 			anyVisible = true
@@ -293,6 +303,8 @@ function Library:Unload()
 	table.clear(self.Windows)
 	table.clear(self.Flags)
 	table.clear(self.Elements)
+
+	table.clear(self._external)
 
 	self._popup = nil
 	self._watermark = nil
