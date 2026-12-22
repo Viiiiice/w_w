@@ -1,4 +1,4 @@
--- w_w v2 build 12b5a83, bundled by build.py. Edit src/ instead.
+-- w_w v2 build d62f1a6, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,10 +23,10 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.8.11",
+		Version = "2.8.12",
 		Date = "2026-12-22",
 		Changes = {
-			"Kick is parried again: auto react no longer presses for the Leap that comes just before it"
+			"A parry now puts back a marker that auto fix had moved too early. Blood Scythe's third M1 was one, so its feints were being parried"
 		}
 	}
 }
@@ -8029,6 +8029,24 @@ local function relearn(r)
 	r.agree = agree
 end
 
+-- A parry proves when an attack lands. Damage from well before then was something else, and a
+-- marker that auto fix moved earlier because of it goes back
+local function trustParry(r)
+	local landed = r.landed
+	if not landed or #r.markers ~= 1 then
+		return
+	end
+	for i = #r.samples, 1, -1 do
+		if r.samples[i] < landed - Config.AutoReact.SampleSpread then
+			table.remove(r.samples, i)
+		end
+	end
+	local marker = r.markers[1]
+	if marker.from and marker.t < landed - MOVE_EARLIER then
+		marker.t = landed
+	end
+end
+
 local function cleanHistory(list)
 	local kept = {}
 	for _, e in ipairs(type(list) == "table" and list or {}) do
@@ -8068,6 +8086,7 @@ local function migrate(r)
 		m.hold = nil
 	end
 	sortMarkers(r)
+	trustParry(r)
 	if r.learned then
 		relearn(r)
 		r.suggested = nil
@@ -8352,6 +8371,7 @@ function Reactions.confirm(id, hit)
 
 	r.landed = hit
 	r.strays = nil
+	trustParry(r)
 	if #r.markers == 1 then
 		Reactions.addSample(id, hit, nil, false)
 	else
@@ -18129,7 +18149,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "12b5a83"
+	Id = "d62f1a6"
 }
 end
 

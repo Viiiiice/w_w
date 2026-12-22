@@ -80,6 +80,24 @@ local function relearn(r)
 	r.agree = agree
 end
 
+-- A parry proves when an attack lands. Damage from well before then was something else, and a
+-- marker that auto fix moved earlier because of it goes back
+local function trustParry(r)
+	local landed = r.landed
+	if not landed or #r.markers ~= 1 then
+		return
+	end
+	for i = #r.samples, 1, -1 do
+		if r.samples[i] < landed - Config.AutoReact.SampleSpread then
+			table.remove(r.samples, i)
+		end
+	end
+	local marker = r.markers[1]
+	if marker.from and marker.t < landed - MOVE_EARLIER then
+		marker.t = landed
+	end
+end
+
 local function cleanHistory(list)
 	local kept = {}
 	for _, e in ipairs(type(list) == "table" and list or {}) do
@@ -119,6 +137,7 @@ local function migrate(r)
 		m.hold = nil
 	end
 	sortMarkers(r)
+	trustParry(r)
 	if r.learned then
 		relearn(r)
 		r.suggested = nil
@@ -403,6 +422,7 @@ function Reactions.confirm(id, hit)
 
 	r.landed = hit
 	r.strays = nil
+	trustParry(r)
 	if #r.markers == 1 then
 		Reactions.addSample(id, hit, nil, false)
 	else
