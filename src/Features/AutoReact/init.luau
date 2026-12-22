@@ -117,6 +117,20 @@ local function buildConditions(Tab, settings)
 		end,
 	})
 
+	When:AddSlider({
+		Text = "Swing reach",
+		Description = "How close a normal M1 swing has to be before a parry is spent on it. Everything else goes by Range.",
+		Flag = "ReactSwingReach",
+		Suffix = " studs",
+		Default = settings.swingReach,
+		Min = 4,
+		Max = 40,
+		Step = 1,
+		Callback = function(value)
+			settings.swingReach = value
+		end,
+	})
+
 	When:AddToggle({
 		Text = "Only when they face me",
 		Flag = "ReactFacing",
@@ -190,6 +204,7 @@ local function buildTiming(Tab, settings, trove)
 
 	Timing:AddSlider({
 		Text = "Auto amount",
+		Description = "Auto always covers one whole ping. This only changes anything above that.",
 		Flag = "ReactPingScale",
 		Suffix = "%",
 		Default = math.floor(settings.pingScale * 100 + 0.5),
@@ -218,13 +233,10 @@ local function buildTiming(Tab, settings, trove)
 		local last
 		while true do
 			pcall(function()
-				local offset = math.floor(Engine.pingOffset() * 1000 + 0.5)
-				local lead = math.floor(settings.lead * 1000 + 0.5)
-				local ping = string.format("Ping: %d ms", math.floor(Engine.ping() * 1000 + 0.5))
-				local early = string.format("Pressing %d ms early (%d ping + %d)", offset + lead, offset, lead)
-				if Engine.early() > Engine.pingOffset() + settings.lead + 0.001 then
-					early = string.format("Pressing %d ms early (to beat ping)", math.floor(Engine.early() * 1000 + 0.5))
-				end
+				local total = math.round(Engine.early() * 1000)
+				local lead = math.round(settings.lead * 1000)
+				local ping = string.format("Ping: %d ms", math.round(Engine.ping() * 1000))
+				local early = string.format("Pressing %d ms early (%d ping + %d)", total, total - lead, lead)
 				if ping .. early ~= last then
 					last = ping .. early
 					pingInfo:Set(ping)

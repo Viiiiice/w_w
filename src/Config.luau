@@ -38,6 +38,9 @@ return {
 	AutoReact = {
 		Folder = "w_w/reactions",
 		Range = 18,
+		-- how far a normal swing lands from, measured in fights: nearly all within 9 studs, the rest within 12
+		SwingReach = 12,
+		SwingReachMax = 18,
 		Lead = 0.08,
 		LearnWindow = 1.5,
 		Cooldown = 0.08,
@@ -118,6 +121,7 @@ return {
 		GameHitboxForward = 0.5,
 		Effects = "ReplicatedStorage.EVENTS.Effects",
 		EffectReferences = "ReplicatedStorage.Runtime.EffectObjectReferences",
+		SharedFunctions = "ReplicatedStorage.SharedFunctions",
 		MoveData = "ReplicatedStorage.Info.Components",
 		WeaponData = "ReplicatedStorage.Info.Weapons",
 		MoveAnimations = "ReplicatedStorage.Assets.Animations",

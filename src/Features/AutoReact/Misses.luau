@@ -15,10 +15,10 @@ local REASONS = {
 		return "This animation is set to Ignore."
 	end,
 	far = function(p)
-		return string.format("They were %d studs away when it started, past your %d stud range.", p.distance, p.range)
+		return string.format("They were %d studs away when it started, past the %d studs it should reach.", p.distance, p.range)
 	end,
 	left = function(p)
-		return string.format("You were %d studs away at the marker, past your %d stud range.", p.distance, p.range)
+		return string.format("They were %d studs away at the marker, past the %d studs it should reach.", p.distance, p.range)
 	end,
 	outside = function()
 		return "You looked outside its hitbox at the marker. Raise Hitbox padding if this keeps happening."
@@ -49,6 +49,18 @@ local REASONS = {
 	end,
 	late = function()
 		return "w_w noticed this attack too late to press."
+	end,
+	skill = function()
+		return "You were using a skill, and the game won't start a parry until it ends."
+	end,
+	swinging = function()
+		return "You were mid swing, and the game won't start a parry until it ends."
+	end,
+	cooldown = function()
+		return "Your last parry met nothing, so parry was still on cooldown."
+	end,
+	disabled = function()
+		return "The game wouldn't let you act at that moment."
 	end
 }
 
@@ -66,7 +78,7 @@ local function explainPress(p, now, info)
 		return press .. ", too early. Move the marker later."
 	end
 	if p.action == "Parry" and info.parrySeen and info.parryAt < p.pressedAt - ACCEPTED then
-		return press .. ", but the game didn't start a parry. You may have been mid-attack, stunned or on cooldown."
+		return press .. ", but the game didn't start a parry. You may have been mid swing, using a skill or on cooldown."
 	end
 
 	return press .. ", which should be in time. It may have been on cooldown, or this attack can't be stopped that way."
@@ -81,7 +93,7 @@ function Misses.blocked(before, early, info)
 		return press .. ", too early. Move the marker later."
 	end
 	if info.parrySeen and info.parryAt < info.pressedAt - ACCEPTED then
-		return press .. ", but the game didn't start a parry. You may have been mid-attack, stunned or on cooldown."
+		return press .. ", but the game didn't start a parry. You may have been mid swing, using a skill or on cooldown."
 	end
 
 	return press .. ", which should be in time. Parry may have been on cooldown."

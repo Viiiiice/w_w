@@ -28,7 +28,7 @@ local OUTCOMES = { parried = "Parried", blocked = "Blocked", hit = "Hit" }
 local NOT_PRESSED = {
 	ignored = "set to Ignore",
 	far = "out of range",
-	left = "out of range",
+	left = "too far away",
 	outside = "outside its hitbox",
 	stunned = "they had just been hit",
 	group = "not ticked in React to",
@@ -39,6 +39,10 @@ local NOT_PRESSED = {
 	facing = "not facing you",
 	typing = "you were typing",
 	late = "noticed too late",
+	skill = "you were using a skill",
+	swinging = "you were mid swing",
+	cooldown = "parry was on cooldown",
+	disabled = "you couldn't act",
 }
 
 local function sortMarkers(r)
@@ -107,6 +111,7 @@ local function cleanHistory(list)
 				t = tonumber(e.t),
 				ms = tonumber(e.ms),
 				dist = tonumber(e.dist),
+				near = tonumber(e.near),
 				ping = tonumber(e.ping),
 				why = NOT_PRESSED[e.why] and e.why or nil,
 			})
@@ -129,6 +134,8 @@ local function migrate(r)
 	r.action, r.hit, r.manualHit = nil, nil, nil
 	r.landed = tonumber(r.landed)
 	r.strays = tonumber(r.strays)
+	r.reach = tonumber(r.reach)
+	r.farHit = tonumber(r.farHit)
 	for _, m in ipairs(r.markers) do
 		m.t = tonumber(m.t) or 0
 		if not table.find(Reactions.ACTIONS, m.action) then
@@ -454,6 +461,28 @@ function Reactions.noteStray(id)
 	changed(id)
 end
 
+function Reactions.swingReach(id)
+	local r = Reactions.get(id)
+
+	return r and r.reach or 0
+end
+
+-- A swing that lands twice from further away than swings should reach does reach that far
+function Reactions.noteReach(id, distance)
+	if distance > Config.AutoReact.SwingReachMax then
+		return
+	end
+
+	local r = ensure(cleanId(id))
+	if r.farHit then
+		r.reach = math.max(r.reach or 0, math.min(r.farHit, distance) + 1)
+		r.farHit = nil
+	else
+		r.farHit = distance
+	end
+	changed(id)
+end
+
 -- what happened each time, kept so a bad timing can be traced afterwards
 function Reactions.record(id, entry)
 	id = cleanId(id)
@@ -499,7 +528,9 @@ function Reactions.resultDetail(e, r)
 	elseif e.t then
 		table.insert(parts, string.format("Hit at %.2fs.", e.t))
 	end
-	if e.dist then
+	if e.dist and e.near then
+		table.insert(parts, string.format("They started %d studs away and were %d studs away when it landed.", e.dist, e.near))
+	elseif e.dist then
 		table.insert(parts, string.format("They started %d studs away.", e.dist))
 	end
 
@@ -714,6 +745,24 @@ function Reactions.hitboxCount()
 		end
 	end
 	return n
+end
+
+-- forgets an attack's timing, but not its hitboxes, results or whether it's ignored
+function Reactions.clearMarkers(id)
+	id = cleanId(id)
+	local r = id and Reactions.data[id]
+	if not r then
+		return
+	end
+
+	Reactions.data[id] = {
+		markers = {},
+		samples = {},
+		hits = r.hits,
+		history = r.history,
+		ignored = r.ignored
+	}
+	changed(id)
 end
 
 function Reactions.clear(id)

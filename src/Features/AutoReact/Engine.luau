@@ -10,6 +10,8 @@ local GameMoves = require("Features/AutoReact/GameMoves")
 local Sources = require("Features/AutoReact/Sources")
 local Misses = require("Features/AutoReact/Misses")
 local Verdict = require("Features/AutoReact/Verdict")
+local Ready = require("Features/AutoReact/Ready")
+local Rules = require("Features/AutoReact/Rules")
 
 local Players = Services.Players
 local RunService = Services.RunService
@@ -36,6 +38,7 @@ local Engine = {
 		explain = true,
 		learnAction = "Parry",
 		range = Config.AutoReact.Range,
+		swingReach = Config.AutoReact.SwingReach,
 		lead = Config.AutoReact.Lead,
 		learnWindow = Config.AutoReact.LearnWindow,
 		inputMethod = "Auto",
@@ -81,9 +84,12 @@ local VK = {
 
 local HOLD_ACTION = "w_wHoldInputs"
 local HOLD_PRIORITY = Enum.ContextActionPriority.High.Value + 1000
-local HOLD_EARLY = 0.2
--- a press has to reach the server at least this long before the hit
-local PING_MARGIN = 0.04
+-- long enough for a swing you've already started to be nearly over by the press
+local HOLD_EARLY = 0.3
+-- A press takes a whole ping to count, and the parry then lasts about 0.18 s. This lands the
+-- hit inside it with room to spare either way
+local PING_MARGIN = 0.08
+local PARRY_TIME = 0.18
 local SKILL_KEYS = {
 	Enum.KeyCode.One,
 	Enum.KeyCode.Two,
@@ -263,7 +269,6 @@ function Engine.early()
 	local s = Engine.settings
 	local early = s.lead + Engine.pingOffset()
 	if s.pingMode == "Auto" then
-		-- a press takes a whole ping to count, so never leave it later than that
 		early = math.max(early, Engine.ping() + math.min(s.lead, PING_MARGIN))
 	end
 
@@ -288,6 +293,7 @@ local HIT_AFTER = 0.2
 local LEARN_FACING = 100
 local LEARN_AMBIGUOUS = 3
 local LUNGE = 20
+local BLAME_SLACK = 6
 local MIN_HIT = 0.1 -- nothing lands in a swing's first moments
 local STUN_BEFORE = 0.1
 local STUN_SETTLE = 0.15
@@ -366,8 +372,18 @@ local function ahead(part, seconds)
 	return part.CFrame + velocity * seconds
 end
 
+-- how far away an attack with no hitbox can land from
+local function rangeOf(id)
+	local s = Engine.settings
+	if Sources.groupOf(id) ~= Sources.SWINGS then
+		return s.range
+	end
+
+	return math.min(s.range, math.max(s.swingReach, Reactions.swingReach(id)))
+end
+
 -- whether the hit gets to you, as things stand or carried forward to when it lands
-local function reaches(model, hit, seconds)
+local function reaches(model, hit, seconds, range)
 	local mine = rootOf(LocalPlayer.Character)
 	local theirs = rootOf(model)
 	if not mine or not theirs then
@@ -381,7 +397,7 @@ local function reaches(model, hit, seconds)
 			if Reactions.inside(Reactions.hitCFrame(root, hit), hit, me, Engine.settings.hitboxPadding) then
 				return true
 			end
-		elseif (me - root.CFrame.Position).Magnitude <= Engine.settings.range then
+		elseif (me - root.CFrame.Position).Magnitude <= range then
 			return true
 		end
 	end
@@ -403,7 +419,11 @@ local function canFire(w, marker, position, now)
 	local hit = Engine.settings.useHitboxes and Reactions.hitNear(w.reaction, marker.t)
 	local seconds = math.clamp((marker.t - position) / w.speed, 0, MAX_AHEAD)
 
-	return reaches(w.model, hit, seconds), hit and "outside" or "left"
+	if not reaches(w.model, hit, seconds, rangeOf(w.attempt.id)) then
+		return false, hit and "outside" or "left"
+	end
+
+	return true
 end
 
 -- gives your inputs back early when the press they were blocked for isn't coming
@@ -414,15 +434,24 @@ local function unhold(w)
 	end
 end
 
+-- returns whether that marker is done with. While a press could still count in time, one that
+-- can't be made yet is tried again on the next frame
 local function fire(w, marker, position, now)
 	local attempt = w.attempt
 	local ok, reason = canFire(w, marker, position, now)
+	if ok and marker.action == "Parry" then
+		reason = Ready.busy(LocalPlayer.Character, now)
+		ok = not reason
+	end
 	if not ok then
-		unhold(w)
 		attempt.reason = reason
 		attempt.distance = distanceTo(w.model)
+		if position < marker.t - w.latest * w.speed then
+			return false
+		end
+		unhold(w)
 
-		return
+		return true
 	end
 
 	local sent = Engine.send(marker.action)
@@ -433,6 +462,8 @@ local function fire(w, marker, position, now)
 		Engine.hold(Engine.settings.holdTime)
 		Engine.expect(w)
 	end
+
+	return true
 end
 
 local function advance(w, now)
@@ -480,8 +511,8 @@ local function advance(w, now)
 		if position > marker.t + LATE_SLACK * w.speed then
 			unhold(w)
 			w.attempt.reason = "late"
-		else
-			fire(w, marker, position, now)
+		elseif not fire(w, marker, position, now) then
+			break
 		end
 		w.next += 1
 		marker = w.markers[w.next]
@@ -512,6 +543,7 @@ local function step(dt)
 end
 
 local function watch(model, track, r, elapsed, attempt)
+	local early = Engine.early()
 	local markers = table.clone(r.markers)
 	local speed = elapsed and 1 or trackSpeed(track)
 	local now = os.clock()
@@ -531,7 +563,8 @@ local function watch(model, track, r, elapsed, attempt)
 		seenAt = now,
 		rate = track.Speed,
 		frame = 0,
-		early = Engine.early(),
+		early = early,
+		latest = math.min(early, Engine.ping()),
 		deadline = now + markers[#markers].t / speed + 2,
 	}
 
@@ -627,6 +660,8 @@ local function onOwnPlayed(model, track, id)
 	if Sources.isParry(id) then
 		parrySeen = true
 		parryAt = os.clock()
+	elseif Sources.groupOf(id) == Sources.SWINGS then
+		Ready.swung(track)
 	end
 
 	if HitboxView.enabled and HitboxView.mine then
@@ -660,20 +695,24 @@ local function onPlayed(model, track, rawId)
 	end
 
 	local reach = s.useHitboxes and Reactions.reach(r, s.hitboxPadding) or 0
-	local limit = math.max(s.range, reach)
+	local limit = math.max(rangeOf(id), reach)
 	if distance > limit + LUNGE or not (s.enabled or s.learn) then
+		return
+	end
+	if not Rules.canHit(model, LocalPlayer.Character) then
 		return
 	end
 
 	local now = os.clock()
-	local near = distance <= limit
+	-- they can still close in, so learning goes by Range and checks again at the hit
+	local near = distance <= math.max(s.range, limit)
 	local faced = facingMe(model)
 	local hurt = wasHit(model, now)
 	local reason = ruledOut(id, r)
 	local watched = s.enabled and not reason
 	-- where they stand can change before the press, so it gets checked again then
 	if not reason then
-		reason = (not near and "far") or (s.facingOnly and not faced and "facing") or nil
+		reason = (distance > limit and "far") or (s.facingOnly and not faced and "facing") or nil
 	end
 	local attempt = {
 		id = id,
@@ -732,7 +771,7 @@ local function attackers(now, anyFacing)
 		if now - p.start > 0.05 and (p.reason == "stunned" or p.pressedAt or not wasHit(p.model, p.start)) then
 			local distance = distanceTo(p.model)
 			local facing = anyFacing or facingMe(p.model, LEARN_FACING)
-			local position = distance <= math.max(Engine.settings.range, p.range) + 6 and facing and playingAt(p.track)
+			local position = distance <= p.range + BLAME_SLACK and facing and playingAt(p.track)
 			-- a hit this early in a swing belongs to something else
 			if position and position < MIN_HIT then
 				position = nil
@@ -772,12 +811,17 @@ local function closest(candidates)
 	return best
 end
 
+local function rounded(distance)
+	return distance and distance < math.huge and math.floor(distance + 0.5) or nil
+end
+
 local function record(attempt, kind, position, waited)
 	Reactions.record(attempt.id, {
 		kind = kind,
 		t = position,
 		ms = waited and math.floor(waited * 1000 + 0.5) or nil,
-		dist = attempt.startDistance and attempt.startDistance < math.huge and math.floor(attempt.startDistance + 0.5) or nil,
+		dist = rounded(attempt.startDistance),
+		near = rounded(distanceTo(attempt.model)),
 		ping = math.floor(Engine.ping() * 1000 + 0.5),
 		why = not waited and attempt.reason or nil,
 	})
@@ -805,6 +849,9 @@ local function onDamaged()
 	local p = best.pending
 	table.remove(pending, table.find(pending, p))
 	record(p, "hit", best.position, p.pressedAt and now - p.pressedAt)
+	if p.reason == "left" and canLearn and p.group == Sources.SWINGS then
+		Reactions.noteReach(p.id, best.distance)
+	end
 	local moved
 	local learn = p.learn and Engine.settings.learn
 	local fix = p.fix and Engine.settings.fixMarkers
@@ -835,7 +882,6 @@ local function onDamaged()
 end
 
 local VERDICT_WINDOW = 0.9
-local BLOCK_LATE = 0.08
 
 -- remembers a parry press until the game says how it went
 function Engine.expect(w)
@@ -884,10 +930,11 @@ function Engine.judged(kind)
 		return
 	end
 
-	-- someone else's attack could be the one that reached you
+	-- someone else's attack, or this one's follow-up, could be the one that reached you
 	for _, candidate in ipairs((attackers(now, false))) do
 		local other = candidate.pending
-		if other.model ~= attempt.model and (Sources.isAttack(other.id) or Engine.reactionFor(other.id)) then
+		local separate = other.model ~= attempt.model or other.start > press.at
+		if separate and (Sources.isAttack(other.id) or Engine.reactionFor(other.id)) then
 			return
 		end
 	end
@@ -910,7 +957,7 @@ function Engine.judged(kind)
 		return
 	end
 
-	local early = waited > press.early + BLOCK_LATE
+	local early = waited > math.max(press.early, Engine.ping() + PARRY_TIME)
 	local moved
 	if early and learns then
 		local _
@@ -942,6 +989,8 @@ local function watchCharacter(charTrove, character)
 		return
 	end
 
+	Ready.watch(charTrove, character)
+
 	local last = humanoid.Health
 	charTrove:Connect(humanoid.HealthChanged, function(health)
 		local s = Engine.settings
@@ -956,6 +1005,7 @@ function Engine.start(trove)
 	Reactions.load()
 	GameMoves.load()
 	Sources.load()
+	Rules.load()
 
 	watchTrove = trove:Extend()
 	trove:Connect(Tracker.Played, onPlayed)

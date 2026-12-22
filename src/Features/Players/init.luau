@@ -125,7 +125,7 @@ local function buildList(Tab, ctx)
 
 	allyToggle = Box:AddToggle({
 		Text = "Ally",
-		Description = "Allies get their own ESP color and can be skipped by AutoReact.",
+		Description = "Allies get their own ESP color and can be skipped by Auto react.",
 		Callback = function(value)
 			if silent or not selectedOk() then
 				return
@@ -353,7 +353,7 @@ local function buildOptions(Tab, ctx)
 	})
 
 	Box:AddToggle({
-		Text = "AutoReact skips allies",
+		Text = "Auto react skips allies",
 		Description = "No parry or dash for attacks coming from an ally.",
 		Flag = "AlliesSkipReact",
 		Default = settings.skipReact,

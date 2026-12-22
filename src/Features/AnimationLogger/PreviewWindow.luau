@@ -2173,7 +2173,7 @@ local function build()
 		if os.clock() - state.confirmClear < 2 then
 			state.confirmClear = 0
 			clearLabel.Text = "Clear markers"
-			Reactions.clear(state.entry.id)
+			Reactions.clearMarkers(state.entry.id)
 			state.markerIndex = nil
 		else
 			state.confirmClear = os.clock()

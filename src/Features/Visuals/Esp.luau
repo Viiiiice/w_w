@@ -514,7 +514,6 @@ local function addEntry(model)
 		trove = entryTrove,
 		distance = math.huge,
 		colors = {},
-		postureValue = model:FindFirstChild("Posture"),
 		limbFractions = {},
 		hasLimbs = false,
 		name = text(gui, 1),
@@ -532,11 +531,19 @@ local function addEntry(model)
 	entryTrove:Connect(humanoid:GetPropertyChangedSignal("MaxHealth"), function()
 		updateHealth(entry)
 	end)
-	if entry.postureValue then
-		entryTrove:Connect(entry.postureValue.Changed, function()
+	local function watchPosture(value)
+		if not value or value.Name ~= "Posture" then
+			return
+		end
+
+		entry.postureValue = value
+		entryTrove:Set("posture", value.Changed:Connect(function()
 			updatePosture(entry)
-		end)
+		end))
+		updatePosture(entry)
 	end
+	watchPosture(model:FindFirstChild("Posture"))
+	entryTrove:Connect(model.ChildAdded, watchPosture)
 	for _, attribute in { "Race", "Team" } do
 		entryTrove:Connect(model:GetAttributeChangedSignal(attribute), function()
 			style(entry)
