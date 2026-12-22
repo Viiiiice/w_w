@@ -1,4 +1,4 @@
--- w_w v2 build 29ca799, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 12b5a83, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,10 +23,10 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.8.10",
+		Version = "2.8.11",
 		Date = "2026-12-22",
 		Changes = {
-			"Keep fishing now takes out your best rod before casting, even if you're holding a worse one"
+			"Kick is parried again: auto react no longer presses for the Leap that comes just before it"
 		}
 	}
 }
@@ -178,6 +178,8 @@ return {
 			"92634681743287",
 			"94645292822450",
 			"82308589095236",
+			-- the Leap that opens a Kick: it never hits, and pressing for it spoils the Kick's parry
+			"73079616652147",
 		},
 		Keys = { 
 			Parry = "F", 
@@ -18127,7 +18129,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "29ca799"
+	Id = "12b5a83"
 }
 end
 

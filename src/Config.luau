@@ -143,6 +143,8 @@ return {
 			"92634681743287",
 			"94645292822450",
 			"82308589095236",
+			-- the Leap that opens a Kick: it never hits, and pressing for it spoils the Kick's parry
+			"73079616652147",
 		},
 		Keys = { 
 			Parry = "F", 
