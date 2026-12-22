@@ -133,17 +133,23 @@ function Pages.station()
 	return best, bestDistance
 end
 
+-- the luckiest rod you carry, and whether it's the one in your hand
 function Pages.rod()
 	local character = LocalPlayer.Character
+	local best, bestLuck, held
 	for _, holder in { character, LocalPlayer:FindFirstChildOfClass("Backpack") } do
 		for _, tool in holder:GetChildren() do
 			if tool:IsA("Tool") and tool.Name:find("Rod", 1, true) then
-				return tool, holder == character
+				-- one the list doesn't know yet still beats having none
+				local luck = Config.AutoFarm.RodLuck[tool.Name] or -1
+				if not best or luck > bestLuck then
+					best, bestLuck, held = tool, luck, holder == character
+				end
 			end
 		end
 	end
 
-	return nil
+	return best, held
 end
 
 return Pages

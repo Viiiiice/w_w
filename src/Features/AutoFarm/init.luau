@@ -243,7 +243,7 @@ local function buildFishing(Tab, ctx)
 
 	local keep = Fishing:AddToggle({
 		Text = "Keep fishing",
-		Description = "Face the water with a rod and bait. It casts again after every catch.",
+		Description = "Face the water with a rod and bait. It takes out your best rod and casts again after every catch.",
 		Flag = "FarmFish",
 		Default = false,
 		Callback = function(value)

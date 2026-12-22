@@ -1,4 +1,4 @@
--- w_w v2 build 29898eb, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 29ca799, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,10 +23,10 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.8.9",
+		Version = "2.8.10",
 		Date = "2026-12-22",
 		Changes = {
-			"New Sound on a mythical bite switch under Auto farm, Fishing: rings when something mythical is on the hook"
+			"Keep fishing now takes out your best rod before casting, even if you're holding a worse one"
 		}
 	}
 }
@@ -66,6 +66,8 @@ return {
 		MoneyMenu = "HUD_Stay_IgnoreInset.Menus.Skilltree",
 		Stations = "Thrown",
 		Gourd = "BreathTraining",
+		-- the game's luck for each rod, which is all that sets one above another
+		RodLuck = { ["Old Rod"] = 0, ["Basic Rod"] = 0.25, ["Super Rod"] = 0.6, ["Wisteria Rod"] = 1 },
 	},
 
 	AutoReact = {
@@ -5141,17 +5143,23 @@ function Pages.station()
 	return best, bestDistance
 end
 
+-- the luckiest rod you carry, and whether it's the one in your hand
 function Pages.rod()
 	local character = LocalPlayer.Character
+	local best, bestLuck, held
 	for _, holder in { character, LocalPlayer:FindFirstChildOfClass("Backpack") } do
 		for _, tool in holder:GetChildren() do
 			if tool:IsA("Tool") and tool.Name:find("Rod", 1, true) then
-				return tool, holder == character
+				-- one the list doesn't know yet still beats having none
+				local luck = Config.AutoFarm.RodLuck[tool.Name] or -1
+				if not best or luck > bestLuck then
+					best, bestLuck, held = tool, luck, holder == character
+				end
 			end
 		end
 	end
 
-	return nil
+	return best, held
 end
 
 return Pages
@@ -5850,7 +5858,7 @@ local function buildFishing(Tab, ctx)
 
 	local keep = Fishing:AddToggle({
 		Text = "Keep fishing",
-		Description = "Face the water with a rod and bait. It casts again after every catch.",
+		Description = "Face the water with a rod and bait. It takes out your best rod and casts again after every catch.",
 		Flag = "FarmFish",
 		Default = false,
 		Callback = function(value)
@@ -18119,7 +18127,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "29898eb"
+	Id = "29ca799"
 }
 end
 

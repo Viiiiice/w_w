@@ -31,6 +31,8 @@ return {
 		MoneyMenu = "HUD_Stay_IgnoreInset.Menus.Skilltree",
 		Stations = "Thrown",
 		Gourd = "BreathTraining",
+		-- the game's luck for each rod, which is all that sets one above another
+		RodLuck = { ["Old Rod"] = 0, ["Basic Rod"] = 0.25, ["Super Rod"] = 0.6, ["Wisteria Rod"] = 1 },
 	},
 
 	AutoReact = {
