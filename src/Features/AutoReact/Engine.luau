@@ -1,6 +1,7 @@
 local Services = require("Util/Services")
 local Config = require("Config")
 local Signal = require("Packages/Signal")
+local Allies = require("Util/Allies")
 local Tracker = require("Features/AnimationLogger/Tracker")
 local Reactions = require("Features/AutoReact/Reactions")
 local HitboxView = require("Features/AutoReact/HitboxView")
@@ -519,6 +520,9 @@ local function onPlayed(model, track, rawId)
 	if model == LocalPlayer.Character then
 		onOwnPlayed(model, track, id)
 
+		return
+	end
+	if Allies.skipsReact(model) then
 		return
 	end
 

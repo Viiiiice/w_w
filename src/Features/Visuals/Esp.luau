@@ -4,6 +4,7 @@ local Path = require("Util/Path")
 local Storage = require("Util/Storage")
 local Sense = require("Packages/Sense")
 local Signal = require("Packages/Signal")
+local Allies = require("Util/Allies")
 
 local Players = Services.Players
 local RunService = Services.RunService
@@ -99,6 +100,9 @@ local function isDemon(model, player)
 end
 
 local function colorFor(entry)
+	if entry.player and Allies.settings.color and Allies.isAlly(entry.player) then
+		return Allies.settings.allyColor
+	end
 	if settings.demonColor and isDemon(entry.model, entry.player) then
 		return settings.colors.demon
 	end
@@ -148,6 +152,10 @@ local function wanted(model)
 
 	local player = playerOf(model)
 	if player then
+		if Allies.settings.hide and Allies.isAlly(player) then
+			return false
+		end
+
 		return player ~= LocalPlayer and settings.players.enabled
 	end
 	if not settings.npcs.enabled then

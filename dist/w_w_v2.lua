@@ -1,4 +1,4 @@
--- w_w v2 build 04092af, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 12100e8, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -190,6 +190,10 @@ return {
 	WindowSize = Vector2.new(720, 840),
 
 	RootFolder = "w_w",
+
+	Allies = {
+		File = "w_w/allies.json",
+	},
 	ConfigFolder = "w_w/v2/configs",
 
 	AnimationLogger = {
@@ -5524,6 +5528,7 @@ __modules["Features/AutoReact/Engine"] = function()
 local Services = require("Util/Services")
 local Config = require("Config")
 local Signal = require("Packages/Signal")
+local Allies = require("Util/Allies")
 local Tracker = require("Features/AnimationLogger/Tracker")
 local Reactions = require("Features/AutoReact/Reactions")
 local HitboxView = require("Features/AutoReact/HitboxView")
@@ -6042,6 +6047,9 @@ local function onPlayed(model, track, rawId)
 	if model == LocalPlayer.Character then
 		onOwnPlayed(model, track, id)
 
+		return
+	end
+	if Allies.skipsReact(model) then
 		return
 	end
 
@@ -9031,7 +9039,411 @@ return {
 	require("Features/AnimationLogger"),
 	require("Features/AutoFarm"),
 	require("Features/Visuals"),
+	require("Features/Players"),
 }
+end
+
+__modules["Features/Players"] = function()
+local Services = require("Util/Services")
+local Allies = require("Util/Allies")
+local Clipboard = require("Util/Clipboard")
+local ConfirmButton = require("Util/ConfirmButton")
+local LazyDropdown = require("Util/LazyDropdown")
+local Esp = require("Features/Visuals/Esp")
+local Draw = require("Features/Visuals/Draw")
+
+local Players = Services.Players
+local LocalPlayer = Players.LocalPlayer
+
+local REFRESH = 0.5
+
+local PlayersTab = {
+	Title = "Players",
+	Icon = "user",
+}
+
+local function labelOf(player)
+	local text = player.Name
+	if player.DisplayName ~= player.Name then
+		text ..= " (" .. player.DisplayName .. ")"
+	end
+	if Allies.isAlly(player) then
+		text ..= " [ally]"
+	end
+
+	return text
+end
+
+local function sortedPlayers()
+	local list = {}
+	for _, player in Players:GetPlayers() do
+		if player ~= LocalPlayer then
+			table.insert(list, player)
+		end
+	end
+
+	table.sort(list, function(a, b)
+		local x, y = Allies.isAlly(a), Allies.isAlly(b)
+		if x ~= y then
+			return x
+		end
+
+		return a.Name:lower() < b.Name:lower()
+	end)
+
+	return list
+end
+
+local function distanceTo(player)
+	local mine = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+	local theirs = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	if not (mine and theirs) then
+		return nil
+	end
+
+	return (mine.Position - theirs.Position).Magnitude
+end
+
+local function refreshVisuals()
+	Esp.refresh()
+	Draw.refresh()
+end
+
+local function buildList(Tab, ctx)
+	local Box = Tab:AddGroupbox({
+		Name = "Player list",
+		Side = "Left",
+	})
+
+	local selected = nil
+	local byLabel = {}
+	local names, infoRows, allyToggle
+	local silent = false
+
+	local function selectedOk()
+		return selected ~= nil and selected.Parent == Players
+	end
+
+	local function values()
+		table.clear(byLabel)
+		local out = {}
+		for _, player in sortedPlayers() do
+			local label = labelOf(player)
+			byLabel[label] = player
+			table.insert(out, label)
+		end
+
+		return out
+	end
+
+	local picker = Box:AddDropdown({
+		Text = "Player",
+		Options = {},
+		Callback = function(label)
+			selected = label and byLabel[label] or nil
+			PlayersTab.refreshInfo()
+		end,
+	})
+
+	names = LazyDropdown.wrap(picker, values, function()
+		return selectedOk() and labelOf(selected) or nil
+	end)
+
+	Box:AddButton({
+		Text = "Refresh list",
+		Callback = function()
+			names.rebuild()
+		end,
+	})
+
+	Box:AddDivider()
+
+	infoRows = {
+		name = Box:AddLabel({ Text = "Name: -" }),
+		display = Box:AddLabel({ Text = "Display name: -" }),
+		id = Box:AddLabel({ Text = "User ID: -" }),
+		distance = Box:AddLabel({ Text = "Distance: -" }),
+		status = Box:AddLabel({ Text = "Status: -" }),
+	}
+
+	Box:AddDivider()
+
+	allyToggle = Box:AddToggle({
+		Text = "Ally",
+		Description = "Allies get their own ESP color and can be skipped by AutoReact.",
+		Callback = function(value)
+			if silent or not selectedOk() then
+				return
+			end
+
+			if value then
+				Allies.add(selected.UserId, selected.Name)
+			else
+				Allies.remove(selected.UserId)
+			end
+		end,
+	})
+
+	Box:AddButton({
+		Text = "Copy name",
+		Callback = function()
+			if selectedOk() then
+				ctx.notify("Copied", Clipboard.copy(selected.Name) and selected.Name or "Clipboard is not available.")
+			end
+		end,
+	})
+
+	Box:AddButton({
+		Text = "Copy user ID",
+		Callback = function()
+			if selectedOk() then
+				local id = tostring(selected.UserId)
+				ctx.notify("Copied", Clipboard.copy(id) and id or "Clipboard is not available.")
+			end
+		end,
+	})
+
+	function PlayersTab.refreshInfo()
+		local ok = selectedOk()
+		infoRows.name:Set(ok and "Name: " .. selected.Name or "Name: -")
+		infoRows.display:Set(ok and "Display name: " .. selected.DisplayName or "Display name: -")
+		infoRows.id:Set(ok and "User ID: " .. selected.UserId or "User ID: -")
+
+		local distance = ok and distanceTo(selected)
+		infoRows.distance:Set(distance and string.format("Distance: %d studs", math.floor(distance)) or "Distance: -")
+
+		local ally = ok and Allies.isAlly(selected)
+		infoRows.status:Set(not ok and "Status: -" or ally and "Status: ally" or "Status: none")
+
+		silent = true
+		allyToggle:Set(ally == true, true)
+		silent = false
+	end
+
+	local queued = false
+	local function rebuildSoon()
+		if queued then
+			return
+		end
+
+		queued = true
+		task.defer(function()
+			queued = false
+			if not selectedOk() then
+				selected = nil
+			end
+			names.rebuild()
+			PlayersTab.refreshInfo()
+		end)
+	end
+
+	ctx.trove:Connect(Players.PlayerAdded, rebuildSoon)
+	ctx.trove:Connect(Players.PlayerRemoving, function()
+		task.defer(rebuildSoon)
+	end)
+	ctx.trove:Connect(Allies.Changed, rebuildSoon)
+
+	ctx.trove:Spawn(function()
+		while true do
+			if Tab.Selected and ctx.Window.Visible and selectedOk() then
+				PlayersTab.refreshInfo()
+			end
+			task.wait(REFRESH)
+		end
+	end)
+
+	rebuildSoon()
+end
+
+local function lookup(text)
+	local name = text:gsub("^@", ""):gsub("%s+", "")
+	if name == "" then
+		return nil, "Type a username first."
+	end
+
+	for _, player in Players:GetPlayers() do
+		if player.Name:lower() == name:lower() then
+			return player.UserId, player.Name
+		end
+	end
+
+	local ok, id = pcall(Players.GetUserIdFromNameAsync, Players, name)
+	if not ok or type(id) ~= "number" then
+		return nil, "No user named " .. name .. "."
+	end
+
+	return id, name
+end
+
+local function buildSaved(Tab, ctx)
+	local Box = Tab:AddGroupbox({
+		Name = "Allies",
+		Side = "Right",
+	})
+
+	local byName = {}
+	local countLabel = Box:AddLabel({ Text = "Allies: 0" })
+	local picked
+
+	local function values()
+		table.clear(byName)
+		local out = {}
+		for _, entry in Allies.list() do
+			byName[entry.name] = entry.id
+			table.insert(out, entry.name)
+		end
+
+		return out
+	end
+
+	local dropdown = Box:AddDropdown({
+		Text = "Saved allies",
+		Options = {},
+		Callback = function(value)
+			picked = value
+		end,
+	})
+
+	local list = LazyDropdown.wrap(dropdown, values, function()
+		return byName[picked] and picked or nil
+	end)
+
+	local function refresh()
+		countLabel:Set("Allies: " .. Allies.count())
+		list.rebuild()
+	end
+
+	Box:AddButton({
+		Text = "Remove selected",
+		Callback = function()
+			local id = picked and byName[picked]
+			if id then
+				Allies.remove(id)
+			end
+		end,
+	})
+
+	ConfirmButton(Box, "Remove all allies", function()
+		Allies.clear()
+	end)
+
+	Box:AddDivider()
+
+	local nameBox = Box:AddTextbox({
+		Text = "Add by username",
+		Placeholder = "username",
+	})
+
+	Box:AddButton({
+		Text = "Add ally",
+		Callback = function()
+			local text = nameBox.Value
+			task.spawn(function()
+				local id, name = lookup(text)
+				if not id then
+					ctx.notify("Ally not added", name)
+					return
+				end
+				if id == LocalPlayer.UserId then
+					ctx.notify("Ally not added", "That is you.")
+					return
+				end
+
+				if Allies.add(id, name) then
+					nameBox:Set("", true)
+					ctx.notify("Ally added", name)
+				else
+					ctx.notify("Already an ally", name)
+				end
+			end)
+		end,
+	})
+
+	ctx.trove:Connect(Allies.Changed, refresh)
+	refresh()
+end
+
+local function buildOptions(Tab, ctx)
+	local settings = Allies.settings
+	local Box = Tab:AddGroupbox({
+		Name = "Ally options",
+		Side = "Right",
+	})
+
+	Box:AddToggle({
+		Text = "Ally color in ESP",
+		Flag = "AlliesColor",
+		Default = settings.color,
+		Callback = function(value)
+			settings.color = value
+			refreshVisuals()
+		end,
+	}):AddColorPicker({
+		Flag = "AlliesColorPick",
+		Default = settings.allyColor,
+		Callback = function(color)
+			settings.allyColor = color
+			refreshVisuals()
+		end,
+	})
+
+	Box:AddToggle({
+		Text = "Hide allies from ESP",
+		Flag = "AlliesHide",
+		Default = settings.hide,
+		Callback = function(value)
+			settings.hide = value
+			refreshVisuals()
+		end,
+	})
+
+	Box:AddToggle({
+		Text = "AutoReact skips allies",
+		Description = "No parry or dash for attacks coming from an ally.",
+		Flag = "AlliesSkipReact",
+		Default = settings.skipReact,
+		Callback = function(value)
+			settings.skipReact = value
+		end,
+	})
+
+	Box:AddToggle({
+		Text = "Notify when an ally joins or leaves",
+		Flag = "AlliesNotify",
+		Default = settings.notify,
+		Callback = function(value)
+			settings.notify = value
+		end,
+	})
+
+	ctx.trove:Connect(Players.PlayerAdded, function(player)
+		if settings.notify and Allies.isAlly(player) then
+			ctx.notify("Ally joined", player.Name)
+		end
+	end)
+
+	ctx.trove:Connect(Players.PlayerRemoving, function(player)
+		if settings.notify and Allies.isAlly(player) then
+			ctx.notify("Ally left", player.Name)
+		end
+	end)
+end
+
+function PlayersTab.build(Tab, ctx)
+	buildList(Tab, ctx)
+	buildSaved(Tab, ctx)
+	buildOptions(Tab, ctx)
+
+	ctx.trove:Connect(Allies.Changed, refreshVisuals)
+end
+
+function PlayersTab.status()
+	return {
+		string.format("Allies: %d", Allies.count()),
+	}
+end
+
+return PlayersTab
 end
 
 __modules["Features/Visuals/Draw"] = function()
@@ -9266,6 +9678,7 @@ local Path = require("Util/Path")
 local Storage = require("Util/Storage")
 local Sense = require("Packages/Sense")
 local Signal = require("Packages/Signal")
+local Allies = require("Util/Allies")
 
 local Players = Services.Players
 local RunService = Services.RunService
@@ -9361,6 +9774,9 @@ local function isDemon(model, player)
 end
 
 local function colorFor(entry)
+	if entry.player and Allies.settings.color and Allies.isAlly(entry.player) then
+		return Allies.settings.allyColor
+	end
 	if settings.demonColor and isDemon(entry.model, entry.player) then
 		return settings.colors.demon
 	end
@@ -9410,6 +9826,10 @@ local function wanted(model)
 
 	local player = playerOf(model)
 	if player then
+		if Allies.settings.hide and Allies.isAlly(player) then
+			return false
+		end
+
 		return player ~= LocalPlayer and settings.players.enabled
 	end
 	if not settings.npcs.enabled then
@@ -15609,6 +16029,155 @@ end
 return SettingsTab
 end
 
+__modules["Util/Allies"] = function()
+local Config = require("Config")
+local Services = require("Util/Services")
+local Storage = require("Util/Storage")
+local Signal = require("Packages/Signal")
+
+local Players = Services.Players
+
+local SAVE_DELAY = 1
+
+-- Allies are remembered by UserId, so a name change never loses them.
+local Allies = {
+	settings = {
+		color = true,
+		allyColor = Color3.fromRGB(80, 170, 255),
+		hide = false,
+		skipReact = true,
+		notify = false,
+	},
+	Changed = Signal.new(),
+}
+
+local byId = {}
+local loaded = false
+
+local function path()
+	return Config.Allies.File
+end
+
+local function save()
+	Storage.queue(path(), SAVE_DELAY, function()
+		local list = {}
+		for id, name in byId do
+			table.insert(list, { id = id, name = name })
+		end
+
+		table.sort(list, function(a, b)
+			return a.name:lower() < b.name:lower()
+		end)
+
+		return { allies = list }
+	end)
+end
+
+local function load()
+	if loaded then
+		return
+	end
+
+	loaded = true
+	local data = Storage.readJson(path())
+	for _, entry in ipairs(data and data.allies or {}) do
+		if type(entry) == "table" and type(entry.id) == "number" then
+			byId[entry.id] = tostring(entry.name or entry.id)
+		end
+	end
+end
+
+function Allies.isAllyId(userId)
+	return byId[userId] ~= nil
+end
+
+function Allies.isAlly(player)
+	return player ~= nil and byId[player.UserId] ~= nil
+end
+
+function Allies.isAllyModel(model)
+	return Allies.isAlly(Players:GetPlayerFromCharacter(model))
+end
+
+-- True when AutoReact should leave this character alone.
+function Allies.skipsReact(model)
+	return Allies.settings.skipReact and Allies.isAllyModel(model)
+end
+
+function Allies.add(userId, name)
+	if byId[userId] then
+		return false
+	end
+
+	byId[userId] = tostring(name)
+	save()
+	Allies.Changed:Fire(userId, true)
+
+	return true
+end
+
+function Allies.remove(userId)
+	if not byId[userId] then
+		return false
+	end
+
+	byId[userId] = nil
+	save()
+	Allies.Changed:Fire(userId, false)
+
+	return true
+end
+
+function Allies.toggle(userId, name)
+	if byId[userId] then
+		Allies.remove(userId)
+
+		return false
+	end
+
+	Allies.add(userId, name)
+
+	return true
+end
+
+function Allies.clear()
+	if next(byId) == nil then
+		return
+	end
+
+	table.clear(byId)
+	save()
+	Allies.Changed:Fire(nil, false)
+end
+
+function Allies.count()
+	local n = 0
+	for _ in byId do
+		n += 1
+	end
+
+	return n
+end
+
+-- Sorted list of { id, name }.
+function Allies.list()
+	local list = {}
+	for id, name in byId do
+		table.insert(list, { id = id, name = name })
+	end
+
+	table.sort(list, function(a, b)
+		return a.name:lower() < b.name:lower()
+	end)
+
+	return list
+end
+
+load()
+
+return Allies
+end
+
 __modules["Util/Clipboard"] = function()
 local Clipboard = {}
 
@@ -16062,7 +16631,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "04092af"
+	Id = "12100e8"
 }
 end
 

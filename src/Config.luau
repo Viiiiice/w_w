@@ -4,6 +4,10 @@ return {
 	WindowSize = Vector2.new(720, 840),
 
 	RootFolder = "w_w",
+
+	Allies = {
+		File = "w_w/allies.json",
+	},
 	ConfigFolder = "w_w/v2/configs",
 
 	AnimationLogger = {
