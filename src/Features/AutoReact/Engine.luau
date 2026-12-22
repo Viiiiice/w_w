@@ -15,6 +15,7 @@ local RunService = Services.RunService
 local Stats = Services.Stats
 local ContextActionService = Services.ContextActionService
 local VirtualInputManager = Services.VirtualInputManager
+local UserInputService = Services.UserInputService
 local LocalPlayer = Players.LocalPlayer
 
 local Engine = {
@@ -79,6 +80,8 @@ local VK = {
 local HOLD_ACTION = "w_wHoldInputs"
 local HOLD_PRIORITY = Enum.ContextActionPriority.High.Value + 1000
 local HOLD_EARLY = 0.2
+-- a press has to reach the server at least this long before the hit
+local PING_MARGIN = 0.04
 local SKILL_KEYS = {
 	Enum.KeyCode.One,
 	Enum.KeyCode.Two,
@@ -101,7 +104,7 @@ local holding = false
 local holdUntil = 0
 local parrySeen = false
 local parryAt = 0
-local pressed = nil
+local presses = {}
 
 local function keyCode(name)
 	local ok, code = pcall(function()
@@ -124,21 +127,27 @@ local function useKeypress(code)
 	if method == "VirtualInputManager" then
 		return false
 	end
+	-- keypress types into whatever window is in front, so only use it while that's the game
+	if isrbxactive and not isrbxactive() then
+		return false
+	end
 	return keypress ~= nil and keyrelease ~= nil and vkFor(code) ~= nil
 end
 
+-- presses the key and returns what lets it go again, the same way it went down
 local function press(code)
 	if useKeypress(code) then
-		keypress(vkFor(code))
-	else
-		VirtualInputManager:SendKeyEvent(true, code, false, game)
-	end
-end
+		local vk = vkFor(code)
+		keypress(vk)
 
-local function release(code)
-	if useKeypress(code) then
-		keyrelease(vkFor(code))
-	else
+		return function()
+			keyrelease(vk)
+		end
+	end
+
+	VirtualInputManager:SendKeyEvent(true, code, false, game)
+
+	return function()
 		VirtualInputManager:SendKeyEvent(false, code, false, game)
 	end
 end
@@ -211,8 +220,11 @@ function Engine.send(action)
 	end
 	lastFire[action] = now
 
-	pcall(press, code)
-	task.delay(0.03, pcall, release, code)
+	local ok, release = pcall(press, code)
+	if not ok then
+		return false
+	end
+	task.delay(0.03, pcall, release)
 
 	return true
 end
@@ -244,6 +256,18 @@ function Engine.pingOffset()
 	return 0
 end
 
+-- how long before the marker the key goes down
+function Engine.early()
+	local s = Engine.settings
+	local early = s.lead + Engine.pingOffset()
+	if s.pingMode == "Auto" then
+		-- a press takes a whole ping to count, so never leave it later than that
+		early = math.max(early, Engine.ping() + math.min(s.lead, PING_MARGIN))
+	end
+
+	return early
+end
+
 local function rootOf(model)
 	return model and (model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart)
 end
@@ -257,21 +281,18 @@ local function distanceTo(model)
 	return (mine.Position - theirs.Position).Magnitude
 end
 
-local function insideHitbox(model, hit)
-	local mine = rootOf(LocalPlayer.Character)
-	local theirs = rootOf(model)
-	if not mine or not theirs then
-		return false
-	end
-
-	return Reactions.inside(Reactions.hitCFrame(theirs, hit), hit, mine.Position, Engine.settings.hitboxPadding)
-end
-
 local HIT_BEFORE = 0.35
 local HIT_AFTER = 0.2
 local LEARN_FACING = 100
 local LEARN_AMBIGUOUS = 3
 local LUNGE = 20
+local MIN_HIT = 0.1 -- nothing lands in a swing's first moments
+local STUN_BEFORE = 0.1
+local STUN_SETTLE = 0.15
+local END_SLACK = 0.1
+local LATE_SLACK = 0.05
+local MAX_AHEAD = 0.3
+local MAX_SPEED = 150
 
 local function wasHit(model, start)
 	for _, at in ipairs(Tracker.damagedAt[model] or {}) do
@@ -308,23 +329,94 @@ local function trackSpeed(track)
 	return (ok and speed and speed > 0.01) and speed or 1
 end
 
-local function canFire(w, marker)
-	if wasHit(w.model, w.start) then
+-- an animation that ran out by itself wasn't cancelled
+local function finished(w, now)
+	local ok, length = pcall(function()
+		return w.track.Length
+	end)
+
+	return ok and length ~= nil and length > 0 and w.seen + (now - w.seenAt) * w.rate >= length - END_SLACK
+end
+
+-- hurt around the start of a swing that then stopped, or hasn't had time to show it carried on.
+-- Damage alone isn't enough: burns and other people's hits don't stop an attack
+local function interrupted(w, now)
+	for _, at in ipairs(Tracker.damagedAt[w.model] or {}) do
+		if at >= w.start - STUN_BEFORE then
+			if not w.track.IsPlaying and not finished(w, now) then
+				return true
+			end
+			if at <= w.start + HIT_AFTER and now - at < STUN_SETTLE then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+local function ahead(part, seconds)
+	local velocity = part.AssemblyLinearVelocity
+	if not velocity or velocity.Magnitude > MAX_SPEED then
+		return part.CFrame
+	end
+
+	return part.CFrame + velocity * seconds
+end
+
+-- whether the hit gets to you, as things stand or carried forward to when it lands
+local function reaches(model, hit, seconds)
+	local mine = rootOf(LocalPlayer.Character)
+	local theirs = rootOf(model)
+	if not mine or not theirs then
+		return false
+	end
+
+	for _, after in { 0, seconds } do
+		local root = { CFrame = ahead(theirs, after) }
+		local me = ahead(mine, after).Position
+		if hit then
+			if Reactions.inside(Reactions.hitCFrame(root, hit), hit, me, Engine.settings.hitboxPadding) then
+				return true
+			end
+		elseif (me - root.CFrame.Position).Magnitude <= Engine.settings.range then
+			return true
+		end
+	end
+
+	return false
+end
+
+local function canFire(w, marker, position, now)
+	if interrupted(w, now) then
 		return false, "stunned"
+	end
+	if UserInputService:GetFocusedTextBox() then
+		return false, "typing"
+	end
+	if Engine.settings.facingOnly and not w.attempt.faced and not facingMe(w.model) then
+		return false, "facing"
 	end
 
 	local hit = Engine.settings.useHitboxes and Reactions.hitNear(w.reaction, marker.t)
-	if hit then
-		return insideHitbox(w.model, hit), "outside"
-	end
+	local seconds = math.clamp((marker.t - position) / w.speed, 0, MAX_AHEAD)
 
-	return distanceTo(w.model) <= Engine.settings.range, "left"
+	return reaches(w.model, hit, seconds), hit and "outside" or "left"
 end
 
-local function fire(w, marker)
+-- gives your inputs back early when the press they were blocked for isn't coming
+local function unhold(w)
+	if w.held == w.next and holdUntil == w.holdTo then
+		holdUntil = w.holdFrom
+		releaseHold()
+	end
+end
+
+local function fire(w, marker, position, now)
 	local attempt = w.attempt
-	local ok, reason = canFire(w, marker)
+	local ok, reason = canFire(w, marker, position, now)
 	if not ok then
+		unhold(w)
 		attempt.reason = reason
 		attempt.distance = distanceTo(w.model)
 
@@ -349,7 +441,11 @@ local function advance(w, now)
 
 	local track = w.track
 	local playing = track.IsPlaying
-	if not playing and s.cancelOnFeint and now - w.start > 0.05 then
+	if playing then
+		w.seen, w.seenAt, w.rate = track.TimePosition, now, track.Speed
+	elseif s.cancelOnFeint and now - w.start > 0.05 and not finished(w, now) then
+		unhold(w)
+
 		return true
 	end
 
@@ -366,16 +462,25 @@ local function advance(w, now)
 	end
 
 	local lead = w.early * w.speed
+	-- press on the closest frame rather than always the one after
+	local slack = w.frame * w.speed / 2
 	local marker = w.markers[w.next]
 	if marker and marker.action == "Parry" and s.holdInputs and w.held ~= w.next then
 		local wait = (marker.t - lead - position) / w.speed
-		if wait <= HOLD_EARLY and canFire(w, marker) then
+		if wait <= HOLD_EARLY and canFire(w, marker, position, now) then
 			w.held = w.next
+			w.holdFrom = holdUntil
 			Engine.hold(math.max(wait, 0) + s.holdTime)
+			w.holdTo = holdUntil
 		end
 	end
-	while marker and position >= marker.t - lead do
-		fire(w, marker)
+	while marker and position + slack >= marker.t - lead do
+		if position > marker.t + LATE_SLACK * w.speed then
+			unhold(w)
+			w.attempt.reason = "late"
+		else
+			fire(w, marker, position, now)
+		end
 		w.next += 1
 		marker = w.markers[w.next]
 	end
@@ -383,10 +488,18 @@ local function advance(w, now)
 	return marker == nil
 end
 
-local function step()
+local function step(dt)
 	local now = os.clock()
 	for i = #watching, 1, -1 do
-		if advance(watching[i], now) then
+		local w = watching[i]
+		w.frame = math.min(dt or 0, 0.05)
+
+		-- one that breaks is dropped, so it can't stop the rest being parried
+		local ok, done = pcall(advance, w, now)
+		if not ok then
+			warn("[w_w] auto react:", done)
+		end
+		if not ok or done then
 			table.remove(watching, i)
 		end
 	end
@@ -412,7 +525,11 @@ local function watch(model, track, r, elapsed, attempt)
 		at = now,
 		speed = speed,
 		position = track.TimePosition,
-		early = Engine.settings.lead + Engine.pingOffset(),
+		seen = track.TimePosition,
+		seenAt = now,
+		rate = track.Speed,
+		frame = 0,
+		early = Engine.early(),
 		deadline = now + markers[#markers].t / speed + 2,
 	}
 
@@ -429,7 +546,12 @@ end
 local function prune(now)
 	for i = #pending, 1, -1 do
 		local p = pending[i]
-		if now - p.start > Engine.settings.learnWindow or not p.model.Parent then
+		local window = Engine.settings.learnWindow
+		-- a slow attack with a known marker is given until just after it
+		if p.lastAt then
+			window = math.max(window, p.lastAt + 0.4)
+		end
+		if now - p.start > window or not p.model.Parent then
 			table.remove(pending, i)
 		end
 	end
@@ -442,7 +564,11 @@ function Engine.reactionFor(id)
 		return fromGame or r
 	end
 
-	local ownMarkers = #r.markers > 0 and Reactions.confirmed(r)
+	-- the game's own timing beats a guess, or a learned marker you've switched off
+	local ownMarkers = #r.markers > 0
+		and Reactions.confirmed(r)
+		and not r.suggested
+		and (Engine.settings.useLearned or not r.learned)
 	local ownHits = r.hits ~= nil and #r.hits > 0
 	if ownMarkers and ownHits then
 		return r
@@ -475,14 +601,11 @@ local function showHitbox(model, track, id, r, mine)
 	HitboxView.follow(model, track, shown, Engine.settings.hitboxPadding, elapsed, mine)
 end
 
-local function whyNot(id, r, model, near)
+-- what rules an attack out wherever anyone is standing
+local function ruledOut(id, r)
 	local s = Engine.settings
 	if Reactions.isIgnored(id) then
 		return "ignored"
-	elseif not near then
-		return "far"
-	elseif wasHit(model, os.clock()) then
-		return "stunned"
 	elseif not Sources.allowed(id, s.sources) and not Reactions.byHand(id) and not Reactions.proven(id) then
 		return "group"
 	elseif not r or #r.markers == 0 then
@@ -493,8 +616,6 @@ local function whyNot(id, r, model, near)
 		return "unsure"
 	elseif r.suggested and not s.useSuggested then
 		return "guessOff"
-	elseif s.facingOnly and not facingMe(model) then
-		return "facing"
 	end
 
 	return nil
@@ -544,15 +665,30 @@ local function onPlayed(model, track, rawId)
 
 	local now = os.clock()
 	local near = distance <= limit
-	local reason = whyNot(id, r, model, near)
+	local faced = facingMe(model)
+	local hurt = wasHit(model, now)
+	local reason = ruledOut(id, r)
+	local watched = s.enabled and not reason
+	-- where they stand can change before the press, so it gets checked again then
+	if not reason then
+		reason = (not near and "far") or (s.facingOnly and not faced and "facing") or nil
+	end
 	local attempt = {
 		id = id,
 		model = model,
 		track = track,
 		start = now,
 		reason = reason,
-		learn = s.learn and near and not track.Looped and reason ~= "stunned" and reason ~= "group" and not ignored,
-		fix = s.enabled and s.fixMarkers and near and not track.Looped and r ~= nil and #r.markers > 0 and not ignored,
+		faced = faced,
+		learn = s.learn and near and not track.Looped and not hurt and reason ~= "group" and not ignored,
+		fix = s.enabled
+			and s.fixMarkers
+			and near
+			and not track.Looped
+			and not hurt
+			and r ~= nil
+			and #r.markers > 0
+			and not ignored,
 		explain = s.enabled and s.explain and not track.Looped and (r ~= nil or Sources.isAttack(id)),
 		distance = distance,
 		startDistance = distance,
@@ -560,14 +696,15 @@ local function onPlayed(model, track, rawId)
 		group = Sources.groupOf(id),
 		agree = r and r.agree or 0,
 		breaksParry = r and r.breaksParry,
-		markerAt = r and r.markers[1] and r.markers[1].t
+		markerAt = r and r.markers[1] and r.markers[1].t,
+		lastAt = r and r.markers[#r.markers] and r.markers[#r.markers].t
 	}
 	if attempt.learn or attempt.fix or attempt.explain then
 		prune(now)
 		table.insert(pending, attempt)
 	end
 
-	if s.enabled and not reason then
+	if watched then
 		watch(model, track, r, elapsedIn(track, r), attempt)
 	end
 end
@@ -590,10 +727,14 @@ local function attackers(now, anyFacing)
 	local found = {}
 	local strays = {}
 	for _, p in ipairs(pending) do
-		if now - p.start > 0.05 and (p.reason == "stunned" or not wasHit(p.model, p.start)) then
+		if now - p.start > 0.05 and (p.reason == "stunned" or p.pressedAt or not wasHit(p.model, p.start)) then
 			local distance = distanceTo(p.model)
 			local facing = anyFacing or facingMe(p.model, LEARN_FACING)
 			local position = distance <= math.max(Engine.settings.range, p.range) + 6 and facing and playingAt(p.track)
+			-- a hit this early in a swing belongs to something else
+			if position and position < MIN_HIT then
+				position = nil
+			end
 			if position and Reactions.isStray(p.id, position) then
 				table.insert(strays, p.id)
 			elseif position then
@@ -696,7 +837,7 @@ local BLOCK_LATE = 0.08
 
 -- remembers a parry press until the game says how it went
 function Engine.expect(w)
-	pressed = {
+	table.insert(presses, {
 		attempt = w.attempt,
 		at = w.attempt.pressedAt,
 		early = w.early,
@@ -704,16 +845,32 @@ function Engine.expect(w)
 		single = #w.markers == 1,
 		position = playingAt(w.track),
 		speed = trackSpeed(w.track),
-	}
+	})
+end
+
+-- a result shows up about `early` after the press it answers
+local function answered(now)
+	while presses[1] and now - presses[1].at > VERDICT_WINDOW do
+		table.remove(presses, 1)
+	end
+
+	local best, gap
+	for i, press in ipairs(presses) do
+		local off = math.abs(now - press.at - press.early)
+		if not gap or off < gap then
+			best, gap = i, off
+		end
+	end
+
+	return best and table.remove(presses, best)
 end
 
 function Engine.judged(kind)
-	local press = pressed
 	local now = os.clock()
-	if not press or now - press.at > VERDICT_WINDOW then
+	local press = answered(now)
+	if not press then
 		return
 	end
-	pressed = nil
 
 	local attempt = press.attempt
 	-- this attack has been dealt with, so damage taken after it isn't its fault
@@ -823,7 +980,7 @@ function Engine.start(trove)
 	trove:Add(function()
 		running = false
 		holdUntil = 0
-		pressed = nil
+		table.clear(presses)
 		setHolding(false)
 		HitboxView.clear()
 		table.clear(pending)

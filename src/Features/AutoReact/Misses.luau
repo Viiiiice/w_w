@@ -42,7 +42,13 @@ local REASONS = {
 		return "React to motion guesses is off."
 	end,
 	facing = function()
-		return "They weren't facing you when it started. Raise Facing angle or turn that check off."
+		return "They weren't facing you. Raise Facing angle or turn that check off."
+	end,
+	typing = function()
+		return "You were typing, so nothing was pressed."
+	end,
+	late = function()
+		return "w_w noticed this attack too late to press."
 	end
 }
 

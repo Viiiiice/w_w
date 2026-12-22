@@ -212,6 +212,9 @@ local function buildTiming(Tab, settings, trove)
 				local lead = math.floor(settings.lead * 1000 + 0.5)
 				local ping = string.format("Ping: %d ms", math.floor(Engine.ping() * 1000 + 0.5))
 				local early = string.format("Pressing %d ms early (%d ping + %d)", offset + lead, offset, lead)
+				if Engine.early() > Engine.pingOffset() + settings.lead + 0.001 then
+					early = string.format("Pressing %d ms early (to beat ping)", math.floor(Engine.early() * 1000 + 0.5))
+				end
 				if ping .. early ~= last then
 					last = ping .. early
 					pingInfo:Set(ping)
@@ -519,7 +522,7 @@ end
 
 function AutoReact.status()
 	local ping = math.round(Engine.ping() * 1000)
-	local early = math.round((Engine.pingOffset() + Engine.settings.lead) * 1000)
+	local early = math.round(Engine.early() * 1000)
 
 	return {
 		"Auto react: " .. (Engine.settings.enabled and "on" or "off"),

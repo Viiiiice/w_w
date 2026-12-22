@@ -37,6 +37,8 @@ local NOT_PRESSED = {
 	learnedOff = "learned reactions off",
 	guessOff = "motion guesses off",
 	facing = "not facing you",
+	typing = "you were typing",
+	late = "noticed too late",
 }
 
 local function sortMarkers(r)
