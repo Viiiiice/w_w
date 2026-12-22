@@ -1,4 +1,4 @@
--- w_w v2 build daf92d5, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 96a3738, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,14 +23,10 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.6.0",
+		Version = "2.6.1",
 		Date = "2026-12-21",
 		Changes = {
-			"New Players tab: pick anyone in the server to see their name, display name, user ID and distance",
-			"Mark players as allies, copy their name or user ID, or add an ally by username even when they are not in the server. Allies are remembered across servers",
-			"Allies get their own ESP color, and can be hidden from ESP",
-			"Auto react skips attacks from allies",
-			"Optional notification when an ally joins or leaves"
+			"Fix: the ESP now recolors or hides a player the moment you add or remove them as an ally"
 		}
 	}
 }
@@ -9287,7 +9283,6 @@ function PlayersTab.build(Tab, ctx)
 	buildSaved(Tab, ctx)
 	buildOptions(Tab, ctx)
 
-	ctx.trove:Connect(Allies.Changed, refreshVisuals)
 end
 
 function PlayersTab.status()
@@ -10182,6 +10177,11 @@ function Esp.start(parentTrove)
 	trove = parentTrove
 	trove:Add(disable)
 	loadNames()
+
+	-- Ally changes recolor or hide entries right away, without waiting on any tab.
+	trove:Connect(Allies.Changed, function()
+		task.defer(Esp.refresh)
+	end)
 
 	local live = charactersFolder()
 	if live then
@@ -16484,7 +16484,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "daf92d5"
+	Id = "96a3738"
 }
 end
 

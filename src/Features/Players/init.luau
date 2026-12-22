@@ -388,7 +388,6 @@ function PlayersTab.build(Tab, ctx)
 	buildSaved(Tab, ctx)
 	buildOptions(Tab, ctx)
 
-	ctx.trove:Connect(Allies.Changed, refreshVisuals)
 end
 
 function PlayersTab.status()

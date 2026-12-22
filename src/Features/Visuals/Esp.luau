@@ -656,6 +656,11 @@ function Esp.start(parentTrove)
 	trove:Add(disable)
 	loadNames()
 
+	-- Ally changes recolor or hide entries right away, without waiting on any tab.
+	trove:Connect(Allies.Changed, function()
+		task.defer(Esp.refresh)
+	end)
+
 	local live = charactersFolder()
 	if live then
 		trove:Connect(live.ChildAdded, function(model)
