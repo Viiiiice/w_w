@@ -41,7 +41,7 @@ local function buildLearn(Tab, state)
 
 	Learn:AddToggle({
 		Text = "Fix markers when a hit gets through",
-		Description = "Moves the marker to when the hits really land, even one you set by hand. You can undo it under Saved reactions.",
+		Description = "Moves the marker to when the hits really land, when one gets through or only hits your block. Even one you set by hand, which you can undo under Saved reactions.",
 		Flag = "ReactFixMarkers",
 		Default = settings.fixMarkers,
 		Callback = function(value)

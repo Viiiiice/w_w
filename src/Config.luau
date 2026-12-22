@@ -113,6 +113,8 @@ return {
 		HitboxViewRange = 250,
 		HitboxViewTransparency = 0.6,
 		GameHitboxForward = 0.5,
+		Effects = "ReplicatedStorage.EVENTS.Effects",
+		EffectReferences = "ReplicatedStorage.Runtime.EffectObjectReferences",
 		MoveData = "ReplicatedStorage.Info.Components",
 		WeaponData = "ReplicatedStorage.Info.Weapons",
 		MoveAnimations = "ReplicatedStorage.Assets.Animations",

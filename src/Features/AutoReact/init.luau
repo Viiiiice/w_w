@@ -459,17 +459,33 @@ end
 local function watchMisses(ctx)
 	local last = 0
 
-	ctx.trove:Connect(Engine.Missed, function(id, reason)
+	ctx.trove:Connect(Engine.Missed, function(id, reason, title)
 		local now = os.clock()
 		if now - last < MISS_GAP then
 			return
 		end
 
 		last = now
-		ctx.notify("Hit by " .. nameOf(id), reason, MISS_TIME)
+		ctx.notify((title or "Hit by ") .. nameOf(id), reason, MISS_TIME)
 	end)
 
 	ctx.trove:Connect(Engine.Fixed, function(id, moved)
+		if moved.blocked then
+			ctx.notify(
+				"Fixed " .. nameOf(id),
+				string.format(
+					"You pressed early and only blocked, so %s moved from %.2fs to %.2fs.%s",
+					moved.action,
+					moved.from,
+					moved.to,
+					Reactions.isMoved(Reactions.get(id)) and " You can undo it in Reactions." or ""
+				),
+				MISS_TIME
+			)
+
+			return
+		end
+
 		ctx.notify(
 			"Fixed " .. nameOf(id),
 			string.format(

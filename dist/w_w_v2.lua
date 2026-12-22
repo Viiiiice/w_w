@@ -1,4 +1,4 @@
--- w_w v2 build 9188113, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 0c07f88, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,11 +23,12 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.8.1",
+		Version = "2.9.0",
 		Date = "2026-12-21",
 		Changes = {
-			"Right-click a keybind and pick Remove bind to clear its key and mode. Backspace while rebinding does the same",
-			"Removing an Always on or Off hotkey bind also turns the feature off"
+			"Auto react reads whether the game parried or only blocked. A block from pressing too early moves the marker later",
+			"Once an attack has been parried, damage that arrives before it could have landed no longer teaches an earlier marker",
+			"Auto parries from a move's own frames are left out of learning"
 		}
 	}
 }
@@ -149,6 +150,8 @@ return {
 		HitboxViewRange = 250,
 		HitboxViewTransparency = 0.6,
 		GameHitboxForward = 0.5,
+		Effects = "ReplicatedStorage.EVENTS.Effects",
+		EffectReferences = "ReplicatedStorage.Runtime.EffectObjectReferences",
 		MoveData = "ReplicatedStorage.Info.Components",
 		WeaponData = "ReplicatedStorage.Info.Weapons",
 		MoveAnimations = "ReplicatedStorage.Assets.Animations",
@@ -5385,6 +5388,7 @@ local HitboxView = require("Features/AutoReact/HitboxView")
 local GameMoves = require("Features/AutoReact/GameMoves")
 local Sources = require("Features/AutoReact/Sources")
 local Misses = require("Features/AutoReact/Misses")
+local Verdict = require("Features/AutoReact/Verdict")
 
 local Players = Services.Players
 local RunService = Services.RunService
@@ -5477,6 +5481,7 @@ local holding = false
 local holdUntil = 0
 local parrySeen = false
 local parryAt = 0
+local pressed = nil
 
 local function keyCode(name)
 	local ok, code = pcall(function()
@@ -5712,6 +5717,7 @@ local function fire(w, marker)
 	attempt.pressedAt = lastFire[marker.action]
 	if sent and marker.action == "Parry" then
 		Engine.hold(Engine.settings.holdTime)
+		Engine.expect(w)
 	end
 end
 
@@ -5961,18 +5967,21 @@ end
 
 local function attackers(now, anyFacing)
 	local found = {}
+	local strays = {}
 	for _, p in ipairs(pending) do
 		if now - p.start > 0.05 and (p.reason == "stunned" or not wasHit(p.model, p.start)) then
 			local distance = distanceTo(p.model)
 			local facing = anyFacing or facingMe(p.model, LEARN_FACING)
 			local position = distance <= math.max(Engine.settings.range, p.range) + 6 and facing and playingAt(p.track)
-			if position then
+			if position and Reactions.isStray(p.id, position) then
+				table.insert(strays, p.id)
+			elseif position then
 				table.insert(found, { pending = p, distance = distance, position = position })
 			end
 		end
 	end
 
-	return found
+	return found, strays
 end
 
 local function closest(candidates)
@@ -6003,7 +6012,12 @@ local function onDamaged()
 	local now = os.clock()
 	prune(now)
 
-	local facing = attackers(now, false)
+	local facing, strays = attackers(now, false)
+	if #facing == 0 then
+		for _, id in ipairs(strays) do
+			Reactions.noteStray(id)
+		end
+	end
 	local best = closest(facing)
 	local canLearn = best ~= nil
 	if #facing == 0 and Engine.settings.explain then
@@ -6044,6 +6058,82 @@ local function onDamaged()
 	end
 end
 
+local VERDICT_WINDOW = 0.9
+local BLOCK_LATE = 0.08
+
+-- remembers a parry press until the game says how it went
+function Engine.expect(w)
+	pressed = {
+		attempt = w.attempt,
+		at = w.attempt.pressedAt,
+		early = w.early,
+		marker = w.markers[w.next].t,
+		single = #w.markers == 1,
+		position = playingAt(w.track),
+		speed = trackSpeed(w.track),
+	}
+end
+
+function Engine.judged(kind)
+	local press = pressed
+	local now = os.clock()
+	if not press or now - press.at > VERDICT_WINDOW then
+		return
+	end
+	pressed = nil
+
+	local attempt = press.attempt
+	-- this attack has been dealt with, so damage taken after it isn't its fault
+	local index = press.single and table.find(pending, attempt)
+	if index then
+		table.remove(pending, index)
+	end
+	if kind == "auto" then
+		return
+	end
+
+	-- someone else's attack could be the one that reached you
+	for _, candidate in ipairs((attackers(now, false))) do
+		local other = candidate.pending
+		if other.model ~= attempt.model and (Sources.isAttack(other.id) or Engine.reactionFor(other.id)) then
+			return
+		end
+	end
+
+	local s = Engine.settings
+	-- a parried attacker's animation can be cut off, so fall back to where it would have been
+	local position = playingAt(attempt.track)
+		or press.position and press.position + (now - press.at) * press.speed
+	local learns = press.single
+		and position ~= nil
+		and ((attempt.learn and s.learn) or (attempt.fix and s.fixMarkers))
+
+	if kind == "parried" then
+		if learns then
+			Reactions.confirm(attempt.id, position)
+		end
+
+		return
+	end
+
+	local waited = now - press.at
+	local early = waited > press.early + BLOCK_LATE
+	local moved
+	if early and learns then
+		local _
+		_, moved = Reactions.addBlock(attempt.id, position, press.marker, attempt.action, attempt.fix and s.fixMarkers)
+	end
+
+	if moved then
+		moved.blocked = true
+		Engine.lastMiss = attempt.id
+		Engine.Fixed:Fire(attempt.id, moved)
+	elseif attempt.explain and s.explain then
+		Engine.lastMiss = attempt.id
+		Engine.Missed:Fire(attempt.id, Misses.blocked(waited, early), "Blocked ")
+	end
+end
+
 local function watchCharacter(charTrove, character)
 	charTrove:Clean()
 	if not character then
@@ -6071,6 +6161,8 @@ function Engine.start(trove)
 
 	watchTrove = trove:Extend()
 	trove:Connect(Tracker.Played, onPlayed)
+	trove:Connect(Verdict.Reached, Engine.judged)
+	Verdict.start(trove)
 
 	local charTrove = trove:Extend()
 	trove:Connect(LocalPlayer.CharacterAdded, function(character)
@@ -6092,6 +6184,7 @@ function Engine.start(trove)
 	trove:Add(function()
 		running = false
 		holdUntil = 0
+		pressed = nil
 		setHolding(false)
 		HitboxView.clear()
 		table.clear(pending)
@@ -6587,6 +6680,15 @@ local function explainPress(p, now, info)
 	end
 
 	return press .. ", which should be in time. It may have been on cooldown, or this attack can't be stopped that way."
+end
+
+function Misses.blocked(before, early)
+	local press = string.format("You only blocked: parry was pressed %d ms before the hit", ms(before))
+	if early then
+		return press .. ", too early. Move the marker later."
+	end
+
+	return press .. ", which should be in time. Parry may have been on cooldown."
 end
 
 function Misses.explain(p, now, position, info)
@@ -7113,6 +7215,7 @@ Reactions.cleanId = cleanId
 
 local MOVE_EARLIER = 0.02
 local MOVE_LATER = 0.08
+local STRAYS_TO_FORGET = 3
 
 local function sortMarkers(r)
 	table.sort(r.markers, function(a, b)
@@ -7163,6 +7266,8 @@ local function migrate(r)
 		table.insert(r.markers, { t = r.hit, action = r.action })
 	end
 	r.action, r.hit, r.manualHit = nil, nil, nil
+	r.landed = tonumber(r.landed)
+	r.strays = tonumber(r.strays)
 	for _, m in ipairs(r.markers) do
 		m.t = tonumber(m.t) or 0
 		if not table.find(Reactions.ACTIONS, m.action) then
@@ -7402,6 +7507,88 @@ function Reactions.addSample(id, hit, defaultAction, fix)
 	changed(id)
 
 	return r, moved
+end
+
+-- A hit that was only blocked means the press came too early: the attack really lands at `hit`
+function Reactions.addBlock(id, hit, used, defaultAction, fix)
+	id = cleanId(id)
+	if not id or Reactions.isIgnored(id) then
+		return
+	end
+	local r = ensure(id)
+	local marker = nearestMarker(r, hit)
+	local from = marker and marker.t or used
+	-- only ever moves a marker later
+	if marker and marker.keep or from and hit <= from + MOVE_LATER then
+		return r
+	end
+
+	local count = 1
+	if not r.landed then
+		-- never parried, so this one hit settles it, and earlier samples came from something else
+		for i = #r.samples, 1, -1 do
+			local sample = r.samples[i]
+			if sample < hit - Config.AutoReact.SampleSpread and (not marker or nearestMarker(r, sample) == marker) then
+				table.remove(r.samples, i)
+			end
+		end
+		count = Reactions.hitsNeeded
+		for _ = 2, count do
+			table.insert(r.samples, hit)
+		end
+	end
+
+	local _, moved = Reactions.addSample(id, hit, defaultAction, fix)
+	local now = nearestMarker(r, hit)
+	if not moved and now and from and now.t > from + MOVE_LATER then
+		moved = { action = now.action, from = from, to = now.t, hits = count }
+	end
+
+	return r, moved
+end
+
+-- A parry shows when the attack really lands
+function Reactions.confirm(id, hit)
+	id = cleanId(id)
+	if not id or Reactions.isIgnored(id) then
+		return
+	end
+	local r = ensure(id)
+	if #r.markers > 1 then
+		return
+	end
+
+	r.landed = hit
+	r.strays = nil
+	if #r.markers == 1 then
+		Reactions.addSample(id, hit, nil, false)
+	else
+		changed(id)
+	end
+end
+
+-- Damage from before a parried attack could have landed came from something else
+function Reactions.isStray(id, hit)
+	local r = Reactions.get(id)
+
+	return r ~= nil
+		and r.landed ~= nil
+		and #r.markers <= 1
+		and hit < r.landed - Config.AutoReact.SampleSpread
+end
+
+-- If that keeps happening with no parry in between, the attack's timing has probably changed
+function Reactions.noteStray(id)
+	local r = Reactions.get(id)
+	if not r or not r.landed then
+		return
+	end
+
+	r.strays = (r.strays or 0) + 1
+	if r.strays >= STRAYS_TO_FORGET then
+		r.landed, r.strays = nil, nil
+	end
+	changed(id)
 end
 
 function Reactions.isMoved(r)
@@ -7753,7 +7940,7 @@ local function buildLearn(Tab, state)
 
 	Learn:AddToggle({
 		Text = "Fix markers when a hit gets through",
-		Description = "Moves the marker to when the hits really land, even one you set by hand. You can undo it under Saved reactions.",
+		Description = "Moves the marker to when the hits really land, when one gets through or only hits your block. Even one you set by hand, which you can undo under Saved reactions.",
 		Flag = "ReactFixMarkers",
 		Default = settings.fixMarkers,
 		Callback = function(value)
@@ -8252,6 +8439,71 @@ function Sources.allowed(id, picked)
 end
 
 return Sources
+end
+
+__modules["Features/AutoReact/Verdict"] = function()
+local Services = require("Util/Services")
+local Path = require("Util/Path")
+local Signal = require("Packages/Signal")
+local Config = require("Config")
+
+local Players = Services.Players
+
+local BLOCKS = { Block = true, BlockWeapon = true }
+
+-- What the game says happened when an attack reached you: "parried", "blocked",
+-- or "auto" for a move's own auto parry frames
+local Verdict = {
+	Reached = Signal.new(),
+}
+
+function Verdict.read(name, data, character, references)
+	if name ~= "Parry Effect" or type(data) ~= "table" or not character then
+		return nil
+	end
+
+	-- the game sends the defender as a reference to an ObjectValue
+	local target = data.character
+	if type(target) == "table" then
+		local reference = references and references:FindFirstChild(tostring(target.__EffectObjectReference))
+		target = reference and reference.Value
+	end
+	if typeof(target) ~= "Instance" or (target ~= character and not target:IsDescendantOf(character)) then
+		return nil
+	end
+
+	if data.state == "Parry" then
+		return data.parryeffect == "Auto" and "auto" or "parried"
+	end
+
+	return BLOCKS[data.state] and "blocked" or nil
+end
+
+function Verdict.start(trove)
+	trove:Spawn(function()
+		local effects
+		for _ = 1, 30 do
+			effects = Path.find(Config.AutoReact.Effects)
+			if effects then
+				break
+			end
+			task.wait(2)
+		end
+		if not effects then
+			return
+		end
+
+		trove:Connect(effects.OnClientEvent, function(name, data)
+			local references = Path.find(Config.AutoReact.EffectReferences)
+			local kind = Verdict.read(name, data, Players.LocalPlayer.Character, references)
+			if kind then
+				Verdict.Reached:Fire(kind)
+			end
+		end)
+	end)
+end
+
+return Verdict
 end
 
 __modules["Features/AutoReact/WeaponTiming"] = function()
@@ -8826,17 +9078,33 @@ end
 local function watchMisses(ctx)
 	local last = 0
 
-	ctx.trove:Connect(Engine.Missed, function(id, reason)
+	ctx.trove:Connect(Engine.Missed, function(id, reason, title)
 		local now = os.clock()
 		if now - last < MISS_GAP then
 			return
 		end
 
 		last = now
-		ctx.notify("Hit by " .. nameOf(id), reason, MISS_TIME)
+		ctx.notify((title or "Hit by ") .. nameOf(id), reason, MISS_TIME)
 	end)
 
 	ctx.trove:Connect(Engine.Fixed, function(id, moved)
+		if moved.blocked then
+			ctx.notify(
+				"Fixed " .. nameOf(id),
+				string.format(
+					"You pressed early and only blocked, so %s moved from %.2fs to %.2fs.%s",
+					moved.action,
+					moved.from,
+					moved.to,
+					Reactions.isMoved(Reactions.get(id)) and " You can undo it in Reactions." or ""
+				),
+				MISS_TIME
+			)
+
+			return
+		end
+
 		ctx.notify(
 			"Fixed " .. nameOf(id),
 			string.format(
@@ -16938,7 +17206,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "9188113"
+	Id = "0c07f88"
 }
 end
 

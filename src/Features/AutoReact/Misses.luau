@@ -66,6 +66,15 @@ local function explainPress(p, now, info)
 	return press .. ", which should be in time. It may have been on cooldown, or this attack can't be stopped that way."
 end
 
+function Misses.blocked(before, early)
+	local press = string.format("You only blocked: parry was pressed %d ms before the hit", ms(before))
+	if early then
+		return press .. ", too early. Move the marker later."
+	end
+
+	return press .. ", which should be in time. Parry may have been on cooldown."
+end
+
 function Misses.explain(p, now, position, info)
 	if p.pressedAt then
 		return explainPress(p, now, info)

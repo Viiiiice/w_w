@@ -22,6 +22,7 @@ Reactions.cleanId = cleanId
 
 local MOVE_EARLIER = 0.02
 local MOVE_LATER = 0.08
+local STRAYS_TO_FORGET = 3
 
 local function sortMarkers(r)
 	table.sort(r.markers, function(a, b)
@@ -72,6 +73,8 @@ local function migrate(r)
 		table.insert(r.markers, { t = r.hit, action = r.action })
 	end
 	r.action, r.hit, r.manualHit = nil, nil, nil
+	r.landed = tonumber(r.landed)
+	r.strays = tonumber(r.strays)
 	for _, m in ipairs(r.markers) do
 		m.t = tonumber(m.t) or 0
 		if not table.find(Reactions.ACTIONS, m.action) then
@@ -311,6 +314,88 @@ function Reactions.addSample(id, hit, defaultAction, fix)
 	changed(id)
 
 	return r, moved
+end
+
+-- A hit that was only blocked means the press came too early: the attack really lands at `hit`
+function Reactions.addBlock(id, hit, used, defaultAction, fix)
+	id = cleanId(id)
+	if not id or Reactions.isIgnored(id) then
+		return
+	end
+	local r = ensure(id)
+	local marker = nearestMarker(r, hit)
+	local from = marker and marker.t or used
+	-- only ever moves a marker later
+	if marker and marker.keep or from and hit <= from + MOVE_LATER then
+		return r
+	end
+
+	local count = 1
+	if not r.landed then
+		-- never parried, so this one hit settles it, and earlier samples came from something else
+		for i = #r.samples, 1, -1 do
+			local sample = r.samples[i]
+			if sample < hit - Config.AutoReact.SampleSpread and (not marker or nearestMarker(r, sample) == marker) then
+				table.remove(r.samples, i)
+			end
+		end
+		count = Reactions.hitsNeeded
+		for _ = 2, count do
+			table.insert(r.samples, hit)
+		end
+	end
+
+	local _, moved = Reactions.addSample(id, hit, defaultAction, fix)
+	local now = nearestMarker(r, hit)
+	if not moved and now and from and now.t > from + MOVE_LATER then
+		moved = { action = now.action, from = from, to = now.t, hits = count }
+	end
+
+	return r, moved
+end
+
+-- A parry shows when the attack really lands
+function Reactions.confirm(id, hit)
+	id = cleanId(id)
+	if not id or Reactions.isIgnored(id) then
+		return
+	end
+	local r = ensure(id)
+	if #r.markers > 1 then
+		return
+	end
+
+	r.landed = hit
+	r.strays = nil
+	if #r.markers == 1 then
+		Reactions.addSample(id, hit, nil, false)
+	else
+		changed(id)
+	end
+end
+
+-- Damage from before a parried attack could have landed came from something else
+function Reactions.isStray(id, hit)
+	local r = Reactions.get(id)
+
+	return r ~= nil
+		and r.landed ~= nil
+		and #r.markers <= 1
+		and hit < r.landed - Config.AutoReact.SampleSpread
+end
+
+-- If that keeps happening with no parry in between, the attack's timing has probably changed
+function Reactions.noteStray(id)
+	local r = Reactions.get(id)
+	if not r or not r.landed then
+		return
+	end
+
+	r.strays = (r.strays or 0) + 1
+	if r.strays >= STRAYS_TO_FORGET then
+		r.landed, r.strays = nil, nil
+	end
+	changed(id)
 end
 
 function Reactions.isMoved(r)

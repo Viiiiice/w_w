@@ -8,6 +8,7 @@ local HitboxView = require("Features/AutoReact/HitboxView")
 local GameMoves = require("Features/AutoReact/GameMoves")
 local Sources = require("Features/AutoReact/Sources")
 local Misses = require("Features/AutoReact/Misses")
+local Verdict = require("Features/AutoReact/Verdict")
 
 local Players = Services.Players
 local RunService = Services.RunService
@@ -100,6 +101,7 @@ local holding = false
 local holdUntil = 0
 local parrySeen = false
 local parryAt = 0
+local pressed = nil
 
 local function keyCode(name)
 	local ok, code = pcall(function()
@@ -335,6 +337,7 @@ local function fire(w, marker)
 	attempt.pressedAt = lastFire[marker.action]
 	if sent and marker.action == "Parry" then
 		Engine.hold(Engine.settings.holdTime)
+		Engine.expect(w)
 	end
 end
 
@@ -584,18 +587,21 @@ end
 
 local function attackers(now, anyFacing)
 	local found = {}
+	local strays = {}
 	for _, p in ipairs(pending) do
 		if now - p.start > 0.05 and (p.reason == "stunned" or not wasHit(p.model, p.start)) then
 			local distance = distanceTo(p.model)
 			local facing = anyFacing or facingMe(p.model, LEARN_FACING)
 			local position = distance <= math.max(Engine.settings.range, p.range) + 6 and facing and playingAt(p.track)
-			if position then
+			if position and Reactions.isStray(p.id, position) then
+				table.insert(strays, p.id)
+			elseif position then
 				table.insert(found, { pending = p, distance = distance, position = position })
 			end
 		end
 	end
 
-	return found
+	return found, strays
 end
 
 local function closest(candidates)
@@ -626,7 +632,12 @@ local function onDamaged()
 	local now = os.clock()
 	prune(now)
 
-	local facing = attackers(now, false)
+	local facing, strays = attackers(now, false)
+	if #facing == 0 then
+		for _, id in ipairs(strays) do
+			Reactions.noteStray(id)
+		end
+	end
 	local best = closest(facing)
 	local canLearn = best ~= nil
 	if #facing == 0 and Engine.settings.explain then
@@ -667,6 +678,82 @@ local function onDamaged()
 	end
 end
 
+local VERDICT_WINDOW = 0.9
+local BLOCK_LATE = 0.08
+
+-- remembers a parry press until the game says how it went
+function Engine.expect(w)
+	pressed = {
+		attempt = w.attempt,
+		at = w.attempt.pressedAt,
+		early = w.early,
+		marker = w.markers[w.next].t,
+		single = #w.markers == 1,
+		position = playingAt(w.track),
+		speed = trackSpeed(w.track),
+	}
+end
+
+function Engine.judged(kind)
+	local press = pressed
+	local now = os.clock()
+	if not press or now - press.at > VERDICT_WINDOW then
+		return
+	end
+	pressed = nil
+
+	local attempt = press.attempt
+	-- this attack has been dealt with, so damage taken after it isn't its fault
+	local index = press.single and table.find(pending, attempt)
+	if index then
+		table.remove(pending, index)
+	end
+	if kind == "auto" then
+		return
+	end
+
+	-- someone else's attack could be the one that reached you
+	for _, candidate in ipairs((attackers(now, false))) do
+		local other = candidate.pending
+		if other.model ~= attempt.model and (Sources.isAttack(other.id) or Engine.reactionFor(other.id)) then
+			return
+		end
+	end
+
+	local s = Engine.settings
+	-- a parried attacker's animation can be cut off, so fall back to where it would have been
+	local position = playingAt(attempt.track)
+		or press.position and press.position + (now - press.at) * press.speed
+	local learns = press.single
+		and position ~= nil
+		and ((attempt.learn and s.learn) or (attempt.fix and s.fixMarkers))
+
+	if kind == "parried" then
+		if learns then
+			Reactions.confirm(attempt.id, position)
+		end
+
+		return
+	end
+
+	local waited = now - press.at
+	local early = waited > press.early + BLOCK_LATE
+	local moved
+	if early and learns then
+		local _
+		_, moved = Reactions.addBlock(attempt.id, position, press.marker, attempt.action, attempt.fix and s.fixMarkers)
+	end
+
+	if moved then
+		moved.blocked = true
+		Engine.lastMiss = attempt.id
+		Engine.Fixed:Fire(attempt.id, moved)
+	elseif attempt.explain and s.explain then
+		Engine.lastMiss = attempt.id
+		Engine.Missed:Fire(attempt.id, Misses.blocked(waited, early), "Blocked ")
+	end
+end
+
 local function watchCharacter(charTrove, character)
 	charTrove:Clean()
 	if not character then
@@ -694,6 +781,8 @@ function Engine.start(trove)
 
 	watchTrove = trove:Extend()
 	trove:Connect(Tracker.Played, onPlayed)
+	trove:Connect(Verdict.Reached, Engine.judged)
+	Verdict.start(trove)
 
 	local charTrove = trove:Extend()
 	trove:Connect(LocalPlayer.CharacterAdded, function(character)
@@ -715,6 +804,7 @@ function Engine.start(trove)
 	trove:Add(function()
 		running = false
 		holdUntil = 0
+		pressed = nil
 		setHolding(false)
 		HitboxView.clear()
 		table.clear(pending)
