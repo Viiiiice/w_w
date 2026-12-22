@@ -2,6 +2,7 @@ local Services = require("Util/Services")
 local Config = require("Config")
 local Signal = require("Packages/Signal")
 local Allies = require("Util/Allies")
+local Side = require("Util/Side")
 local Tracker = require("Features/AnimationLogger/Tracker")
 local Reactions = require("Features/AutoReact/Reactions")
 local HitboxView = require("Features/AutoReact/HitboxView")
@@ -21,6 +22,7 @@ local LocalPlayer = Players.LocalPlayer
 local Engine = {
 	settings = {
 		enabled = false,
+		skipOwn = false,
 		learn = false,
 		fixMarkers = true,
 		useLearned = true,
@@ -646,7 +648,7 @@ local function onPlayed(model, track, rawId)
 
 		return
 	end
-	if Allies.skipsReact(model) then
+	if Allies.skipsReact(model) or (s.skipOwn and Side.same(model)) then
 		return
 	end
 

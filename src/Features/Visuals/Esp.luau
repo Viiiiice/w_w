@@ -5,6 +5,7 @@ local Storage = require("Util/Storage")
 local Sense = require("Packages/Sense")
 local Signal = require("Packages/Signal")
 local Allies = require("Util/Allies")
+local Side = require("Util/Side")
 
 local Players = Services.Players
 local RunService = Services.RunService
@@ -183,27 +184,6 @@ local function playerOf(model)
 	return named and named:IsA("Player") and named or nil
 end
 
--- The faction decides when you both have one, otherwise the race. Anyone with neither is left in.
-local function sameSide(model)
-	local mine = LocalPlayer.Character
-	if not mine then
-		return false
-	end
-
-	local team, race = mine:GetAttribute("Team"), mine:GetAttribute("Race")
-	local theirTeam, theirRace = model:GetAttribute("Team"), model:GetAttribute("Race")
-	if team and theirTeam then
-		return team == theirTeam
-	end
-	if race and theirRace then
-		return race == theirRace
-	end
-
-	local side = team or race
-
-	return side ~= nil and side == (theirTeam or theirRace)
-end
-
 local function wanted(model)
 	if model == LocalPlayer.Character or not model:IsA("Model") then
 		return false
@@ -215,7 +195,7 @@ local function wanted(model)
 			return false
 		end
 
-		if settings.players.hideOwn and sameSide(model) then
+		if settings.players.hideOwn and Side.same(model) then
 			return false
 		end
 
@@ -224,7 +204,7 @@ local function wanted(model)
 	if not settings.npcs.enabled then
 		return false
 	end
-	if settings.npcs.hideOwn and sameSide(model) then
+	if settings.npcs.hideOwn and Side.same(model) then
 		return false
 	end
 

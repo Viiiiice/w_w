@@ -1,4 +1,4 @@
--- w_w v2 build e9617d8, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 03215fd, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,10 +23,10 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.8.7",
+		Version = "2.8.8",
 		Date = "2026-12-22",
 		Changes = {
-			"New Hide my own faction / race switch for players and NPCs in the Visuals tab"
+			"New Skip my own faction / race switch in Auto react, under When to react"
 		}
 	}
 }
@@ -5852,6 +5852,7 @@ local Services = require("Util/Services")
 local Config = require("Config")
 local Signal = require("Packages/Signal")
 local Allies = require("Util/Allies")
+local Side = require("Util/Side")
 local Tracker = require("Features/AnimationLogger/Tracker")
 local Reactions = require("Features/AutoReact/Reactions")
 local HitboxView = require("Features/AutoReact/HitboxView")
@@ -5871,6 +5872,7 @@ local LocalPlayer = Players.LocalPlayer
 local Engine = {
 	settings = {
 		enabled = false,
+		skipOwn = false,
 		learn = false,
 		fixMarkers = true,
 		useLearned = true,
@@ -6496,7 +6498,7 @@ local function onPlayed(model, track, rawId)
 
 		return
 	end
-	if Allies.skipsReact(model) then
+	if Allies.skipsReact(model) or (s.skipOwn and Side.same(model)) then
 		return
 	end
 
@@ -9505,6 +9507,16 @@ local function buildConditions(Tab, settings)
 	})
 
 	When:AddToggle({
+		Text = "Skip my own faction / race",
+		Description = "No parry or dash for attacks coming from your own side.",
+		Flag = "ReactSkipOwn",
+		Default = settings.skipOwn,
+		Callback = function(value)
+			settings.skipOwn = value
+		end,
+	})
+
+	When:AddToggle({
 		Text = "Cancel on feint",
 		Flag = "ReactFeint",
 		Default = settings.cancelOnFeint,
@@ -10546,6 +10558,7 @@ local Storage = require("Util/Storage")
 local Sense = require("Packages/Sense")
 local Signal = require("Packages/Signal")
 local Allies = require("Util/Allies")
+local Side = require("Util/Side")
 
 local Players = Services.Players
 local RunService = Services.RunService
@@ -10724,27 +10737,6 @@ local function playerOf(model)
 	return named and named:IsA("Player") and named or nil
 end
 
--- The faction decides when you both have one, otherwise the race. Anyone with neither is left in.
-local function sameSide(model)
-	local mine = LocalPlayer.Character
-	if not mine then
-		return false
-	end
-
-	local team, race = mine:GetAttribute("Team"), mine:GetAttribute("Race")
-	local theirTeam, theirRace = model:GetAttribute("Team"), model:GetAttribute("Race")
-	if team and theirTeam then
-		return team == theirTeam
-	end
-	if race and theirRace then
-		return race == theirRace
-	end
-
-	local side = team or race
-
-	return side ~= nil and side == (theirTeam or theirRace)
-end
-
 local function wanted(model)
 	if model == LocalPlayer.Character or not model:IsA("Model") then
 		return false
@@ -10756,7 +10748,7 @@ local function wanted(model)
 			return false
 		end
 
-		if settings.players.hideOwn and sameSide(model) then
+		if settings.players.hideOwn and Side.same(model) then
 			return false
 		end
 
@@ -10765,7 +10757,7 @@ local function wanted(model)
 	if not settings.npcs.enabled then
 		return false
 	end
-	if settings.npcs.hideOwn and sameSide(model) then
+	if settings.npcs.hideOwn and Side.same(model) then
 		return false
 	end
 
@@ -17882,6 +17874,38 @@ return function(text, max)
 end
 end
 
+__modules["Util/Side"] = function()
+local Services = require("Util/Services")
+
+local LocalPlayer = Services.Players.LocalPlayer
+
+local Side = {}
+
+-- Whether a character is on your side. The faction decides when you both have one,
+-- otherwise the race. Anyone with neither counts as not on it.
+function Side.same(model)
+	local mine = LocalPlayer.Character
+	if not mine then
+		return false
+	end
+
+	local team, race = mine:GetAttribute("Team"), mine:GetAttribute("Race")
+	local theirTeam, theirRace = model:GetAttribute("Team"), model:GetAttribute("Race")
+	if team and theirTeam then
+		return team == theirTeam
+	end
+	if race and theirRace then
+		return race == theirRace
+	end
+
+	local side = team or race
+
+	return side ~= nil and side == (theirTeam or theirRace)
+end
+
+return Side
+end
+
 __modules["Util/Storage"] = function()
 local Services = require("Util/Services")
 
@@ -18009,7 +18033,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "e9617d8"
+	Id = "03215fd"
 }
 end
 

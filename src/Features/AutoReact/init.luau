@@ -140,6 +140,16 @@ local function buildConditions(Tab, settings)
 	})
 
 	When:AddToggle({
+		Text = "Skip my own faction / race",
+		Description = "No parry or dash for attacks coming from your own side.",
+		Flag = "ReactSkipOwn",
+		Default = settings.skipOwn,
+		Callback = function(value)
+			settings.skipOwn = value
+		end,
+	})
+
+	When:AddToggle({
 		Text = "Cancel on feint",
 		Flag = "ReactFeint",
 		Default = settings.cancelOnFeint,
