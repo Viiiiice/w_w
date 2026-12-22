@@ -1,4 +1,4 @@
--- w_w v2 build 12100e8, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 41c5fd2, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -22,6 +22,17 @@ end
 
 __modules["Changelog"] = function()
 return {
+	{
+		Version = "2.6.0",
+		Date = "2026-12-21",
+		Changes = {
+			"New Players tab: pick anyone in the server to see their name, display name, user ID and distance",
+			"Mark players as allies, copy their name or user ID, or add an ally by username even when they are not in the server. Allies are remembered across servers",
+			"Allies get their own ESP color, and can be hidden from ESP",
+			"Auto react skips attacks from allies",
+			"Optional notification when an ally joins or leaves"
+		}
+	},
 	{
 		Version = "2.5.0",
 		Date = "2026-12-21",
@@ -16631,7 +16642,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "12100e8"
+	Id = "41c5fd2"
 }
 end
 
