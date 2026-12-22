@@ -7,19 +7,27 @@ local RunService = Services.RunService
 local LocalPlayer = Services.Players.LocalPlayer
 
 local HitboxView = {
+	SHAPES = { "Box", "Ball" },
 	enabled = false,
+	mine = true,
+	onTop = false,
+	shape = "Box",
 	range = Config.AutoReact.HitboxViewRange,
-	transparency = 0.3,
+	transparency = Config.AutoReact.HitboxViewTransparency,
 	colors = {
 		inside = Color3.fromRGB(255, 70, 70),
-		outside = Color3.fromRGB(110, 180, 255)
+		outside = Color3.fromRGB(110, 180, 255),
+		mine = Color3.fromRGB(90, 230, 120)
 	}
 }
 
 local SHOW_BEFORE = 0.6
-local SHOW_AFTER = 0.15
+local SHOW_AFTER = 0.2
+local ACTIVE_BEFORE = 0.05
+local WINDUP_FADE = 0.55
 local MAX_TIME = 5
 local MAX_ACTIVE = 32
+local CIRCLE_POINTS = 32
 
 local folder
 local pool = {}
@@ -30,86 +38,169 @@ local function rootOf(model)
 	return model and (model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart)
 end
 
-local function takeBox(entry)
-	local box = table.remove(pool)
-	if not box or not box.Parent then
-		if not folder or not folder.Parent then
-			folder = Instance.new("Folder")
-			folder.Name = "w_wHitboxes"
-			folder.Parent = workspace.CurrentCamera
-		end
-
-		box = Instance.new("Part")
-		box.Anchored = true
-		box.CanCollide = false
-		box.CanQuery = false
-		box.CanTouch = false
-		box.CastShadow = false
-		box.Material = Enum.Material.ForceField
-		box.Parent = folder
+local function getFolder()
+	if not folder or not folder.Parent then
+		folder = Instance.new("Folder")
+		folder.Name = "w_wHitboxes"
+		folder.Parent = gethui and gethui() or Services.CoreGui
 	end
+
+	return folder
+end
+
+local function adorn(class)
+	local adornment = Instance.new(class)
+	adornment.Adornee = workspace.Terrain
+	adornment.Parent = getFolder()
+
+	return adornment
+end
+
+local function addBoxLines(wire)
+	local corners = {}
+	for _, x in { -0.5, 0.5 } do
+		for _, y in { -0.5, 0.5 } do
+			for _, z in { -0.5, 0.5 } do
+				table.insert(corners, Vector3.new(x, y, z))
+			end
+		end
+	end
+
+	for i, a in corners do
+		for j = i + 1, #corners do
+			if (a - corners[j]).Magnitude < 1.01 then
+				wire:AddLine(a, corners[j])
+			end
+		end
+	end
+end
+
+local function addBallLines(wire)
+	local flat, front, side = {}, {}, {}
+	for i = 1, CIRCLE_POINTS do
+		local angle = i / CIRCLE_POINTS * math.pi * 2
+		local a, b = math.cos(angle) / 2, math.sin(angle) / 2
+		flat[i] = Vector3.new(a, 0, b)
+		front[i] = Vector3.new(a, b, 0)
+		side[i] = Vector3.new(0, a, b)
+	end
+
+	wire:AddPath(flat, true)
+	wire:AddPath(front, true)
+	wire:AddPath(side, true)
+end
+
+local function makeDrawing(shape)
+	return {
+		shape = shape,
+		fill = adorn(shape == "Ball" and "SphereHandleAdornment" or "BoxHandleAdornment"),
+		wire = adorn("WireframeHandleAdornment")
+	}
+end
+
+local function paint(drawing, color)
+	if drawing.color == color then
+		return
+	end
+
+	drawing.color = color
+	drawing.fill.Color3 = color
+	drawing.wire:Clear()
+	drawing.wire.Color3 = color
+	if drawing.shape == "Ball" then
+		addBallLines(drawing.wire)
+	else
+		addBoxLines(drawing.wire)
+	end
+end
+
+local function takeDrawing(entry)
+	local shape = entry.hit.shape == "Ball" and HitboxView.shape or "Box"
+	local drawing
+	for i, spare in pool do
+		if spare.shape == shape then
+			drawing = table.remove(pool, i)
+			break
+		end
+	end
+	drawing = drawing or makeDrawing(shape)
 
 	local size = entry.hit.size
-	box.Shape = entry.hit.shape == "Ball" and Enum.PartType.Ball or Enum.PartType.Block
-	box.Size = Vector3.new(size[1], size[2], size[3])
-	box.Transparency = HitboxView.transparency
-	entry.box = box
+	if shape == "Ball" then
+		drawing.fill.Radius = size[1] / 2
+	else
+		drawing.fill.Size = Vector3.new(size[1], size[2], size[3])
+	end
+	drawing.wire.Scale = Vector3.new(size[1], size[2], size[3])
 
-	return box
+	for _, adornment in { drawing.fill, drawing.wire } do
+		adornment.AlwaysOnTop = HitboxView.onTop
+		adornment.Visible = true
+	end
+	entry.drawing = drawing
+
+	return drawing
 end
 
-local function dropBox(entry)
-	local box = entry.box
-	if box then
-		box.CFrame = CFrame.new(0, -10000, 0)
-		table.insert(pool, box)
-		entry.box = nil
+local function dropDrawing(entry)
+	local drawing = entry.drawing
+	if drawing then
+		drawing.fill.Visible = false
+		drawing.wire.Visible = false
+		table.insert(pool, drawing)
+		entry.drawing = nil
 	end
 end
 
-local function status(entry, now)
-	if now >= entry.expires then
-		return "done"
+local function positionOf(entry, now)
+	if now >= entry.expires or not entry.track.IsPlaying then
+		return nil
 	end
 
-	local track = entry.track
-	if not track.IsPlaying then
-		return "done"
+	local position = entry.started and now - entry.started or entry.track.TimePosition
+
+	return position <= entry.hit.t + SHOW_AFTER and position or nil
+end
+
+local function colorOf(entry, cf, mine)
+	local colors = HitboxView.colors
+	if entry.mine then
+		return colors.mine
 	end
 
-	local position = entry.started and now - entry.started or track.TimePosition
-	if position > entry.to then
-		return "done"
+	return mine and Reactions.inside(cf, entry.hit, mine.Position, entry.padding) and colors.inside or colors.outside
+end
+
+local function draw(entry, root, position, mine)
+	local drawing = entry.drawing or takeDrawing(entry)
+	local cf = Reactions.hitCFrame(root, entry.hit)
+	local transparency = HitboxView.transparency
+	if position < entry.hit.t - ACTIVE_BEFORE then
+		transparency += (1 - transparency) * WINDUP_FADE
 	end
 
-	return position >= entry.from and "show" or "wait"
+	paint(drawing, colorOf(entry, cf, mine))
+	drawing.fill.CFrame = cf
+	drawing.fill.Transparency = transparency
+	drawing.wire.CFrame = cf
 end
 
 local function step()
 	local now = os.clock()
 	local mine = rootOf(LocalPlayer.Character)
-	local colors = HitboxView.colors
 
 	for i = #active, 1, -1 do
 		local entry = active[i]
 		local root = rootOf(entry.model)
-		local current = root and status(entry, now) or "done"
+		local position = root and positionOf(entry, now)
 
-		if current == "done" then
+		if not position then
 			table.remove(active, i)
-			dropBox(entry)
-		elseif current == "wait" then
-			dropBox(entry)
+			dropDrawing(entry)
+		elseif position < entry.hit.t - SHOW_BEFORE then
+			dropDrawing(entry)
 		else
-			local box = entry.box or takeBox(entry)
-			local cf = Reactions.hitCFrame(root, entry.hit)
-			box.CFrame = cf
-
-			local inside = mine and Reactions.inside(cf, entry.hit, mine.Position, entry.padding)
-			local color = inside and colors.inside or colors.outside
-			if box.Color ~= color then
-				box.Color = color
-			end
+			draw(entry, root, position, mine)
 		end
 	end
 
@@ -125,23 +216,18 @@ local function add(entry)
 
 	table.insert(active, entry)
 	if not trove:Get("step") then
-		trove:Set("step", RunService.Heartbeat:Connect(step))
+		trove:Set("step", RunService.RenderStepped:Connect(step))
 	end
 end
 
-function HitboxView.follow(model, track, r, padding, elapsed)
-	if not HitboxView.enabled then
-		return
-	end
-
+function HitboxView.follow(model, track, r, padding, elapsed, mine)
 	local now = os.clock()
 	for _, hit in r.hits do
 		add({
 			model = model,
 			track = track,
 			hit = hit,
-			from = hit.t - SHOW_BEFORE,
-			to = hit.t + SHOW_AFTER,
+			mine = mine,
 			started = elapsed and now - elapsed,
 			expires = now + MAX_TIME,
 			padding = padding or 0
@@ -149,27 +235,20 @@ function HitboxView.follow(model, track, r, padding, elapsed)
 	end
 end
 
-function HitboxView.setTransparency(value)
-	HitboxView.transparency = value
+function HitboxView.redraw()
 	for _, entry in active do
-		if entry.box then
-			entry.box.Transparency = value
-		end
+		dropDrawing(entry)
 	end
 end
 
 function HitboxView.clear()
-	for i = #active, 1, -1 do
-		dropBox(table.remove(active, i))
-	end
-
+	table.clear(active)
+	table.clear(pool)
 	trove:Clean()
 	if folder then
 		folder:Destroy()
 		folder = nil
 	end
-
-	table.clear(pool)
 end
 
 return HitboxView

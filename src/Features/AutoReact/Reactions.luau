@@ -434,6 +434,12 @@ function Reactions.kind(r)
 	return "Set by hand"
 end
 
+function Reactions.byHand(id)
+	local r = Reactions.get(id)
+
+	return r ~= nil and #r.markers > 0 and Reactions.kind(r) == "Set by hand"
+end
+
 function Reactions.savedCount()
 	local n = 0
 	for _, r in pairs(Reactions.data) do

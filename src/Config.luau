@@ -1,7 +1,7 @@
 return {
 	Title = "w_w",
 	ToggleKey = Enum.KeyCode.RightControl,
-	WindowSize = Vector2.new(720, 760),
+	WindowSize = Vector2.new(720, 840),
 
 	RootFolder = "w_w",
 	ConfigFolder = "w_w/v2/configs",
@@ -97,8 +97,10 @@ return {
 				"grab",
 			},
 		},
+		BreaksParry = "through block and parry",
 		HitboxPadding = 2,
 		HitboxViewRange = 250,
+		HitboxViewTransparency = 0.6,
 		GameHitboxForward = 0.5,
 		MoveData = "ReplicatedStorage.Info.Components",
 		WeaponData = "ReplicatedStorage.Info.Weapons",

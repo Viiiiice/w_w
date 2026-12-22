@@ -4,6 +4,7 @@ local Logger = require("Features/AnimationLogger/Logger")
 local Tracker = require("Features/AnimationLogger/Tracker")
 local Reactions = require("Features/AutoReact/Reactions")
 local GameMoves = require("Features/AutoReact/GameMoves")
+local Sources = require("Features/AutoReact/Sources")
 
 local KeyframeSequenceProvider = Services.KeyframeSequenceProvider
 local TweenService = Services.TweenService
@@ -430,7 +431,7 @@ function Motion.guessLogged()
 		local joints = Motion.joints()
 		local found = {}
 		for _, entry in ipairs(Logger.list()) do
-			if open(entry.id) and Motion.actionFor(entry.name) then
+			if open(entry.id) and Sources.isAttack(entry.id) and Motion.actionFor(entry.name) then
 				result.checked += 1
 				local guess = Motion.guess(entry.id, entry.name, joints)
 				if guess then

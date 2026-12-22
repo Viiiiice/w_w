@@ -88,7 +88,7 @@ local function buildGuess(Tab, notify)
 
 	local count = Guess:AddLabel({ Text = "0 motion guesses saved" })
 	Guess:AddLabel({
-		Text = "Reads the swing of every logged attack that has no markers yet.",
+		Text = "Reads the swing of every combat swing and logged attack that has no markers yet.",
 		Wrap = true
 	})
 

@@ -25,6 +25,8 @@ export type GroupboxOptions = {
 
 export type ToggleOptions = {
 	Text: string,
+	-- A dim line under the element that says what it does.
+	Description: string?,
 	Flag: string?,
 	Default: boolean?,
 	Callback: ((value: boolean) -> ())?,
@@ -32,6 +34,8 @@ export type ToggleOptions = {
 
 export type SliderOptions = {
 	Text: string,
+	-- A dim line under the element that says what it does.
+	Description: string?,
 	Flag: string?,
 	Min: number,
 	Max: number,
@@ -43,6 +47,8 @@ export type SliderOptions = {
 
 export type DropdownOptions = {
 	Text: string,
+	-- A dim line under the element that says what it does.
+	Description: string?,
 	Flag: string?,
 	Options: { string },
 	Default: (string | { string })?,

@@ -1,5 +1,22 @@
 return {
 	{
+		Version = "2.4.0",
+		Date = "2026-12-21",
+		Changes = {
+			"Hitbox view draws see-through boxes with an outline, and gets brighter when the hit lands",
+			"Hitbox view can show your own moves, show through walls, and switch between a box and the ball the game really checks",
+			"Preview: drag a hitbox to move it, drag its handles to move or resize it, or type exact numbers",
+			"Preview: + Parry, + Dash and + Hitbox buttons add one at the playhead, and double-clicking the timeline adds one there",
+			"Preview: drag markers and hitboxes along the timeline, nudge them with the arrow keys, Delete removes them",
+			"Preview: hitbox presets, and right-click a hitbox for its menu",
+			"Every combat swing and component is in the animation lists from the start, with filters for combat, components and NPCs",
+			"React to: only checks combat swings, components and NPC attacks unless you tick more. Markers you set by hand always work",
+			"Say why it failed: a notification tells you why a parry or dash didn't stop a hit",
+			"Charged Strike goes through parries, so it dashes instead",
+			"Block input says what it does"
+		}
+	},
+	{
 		Version = "2.3.0",
 		Date = "2026-12-21",
 		Changes = {

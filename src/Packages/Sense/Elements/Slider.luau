@@ -117,6 +117,7 @@ return function(groupbox: any, options: Types.SliderOptions): any
 	end
 	
 	refresh()
+	Base.describe(groupbox, options.Description)
 
 	return element
 end

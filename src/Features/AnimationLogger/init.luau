@@ -10,6 +10,7 @@ local Preview = require("Features/AnimationLogger/Preview")
 local Exporter = require("Features/AnimationLogger/Exporter")
 local Tracker = require("Features/AnimationLogger/Tracker")
 local PreviewWindow = require("Features/AnimationLogger/PreviewWindow")
+local Sources = require("Features/AutoReact/Sources")
 
 local LocalPlayer = Services.Players.LocalPlayer
 
@@ -18,7 +19,7 @@ local MAX_LINE = 38
 local AnimationLogger = {
 	Title = "Animations",
 	Icon = "film",
-	IgnoreOptions = { "Search", "AnimList" },
+	IgnoreOptions = { "Search", "AnimList", "AnimShow" },
 }
 
 local function label(entry)
@@ -99,6 +100,7 @@ function AnimationLogger.build(Tab, ctx)
 
 	local state = {
 		search = "",
+		group = nil,
 		onlyMe = false,
 		notify = false,
 		selectedId = nil,
@@ -110,6 +112,7 @@ function AnimationLogger.build(Tab, ctx)
 	local function currentList()
 		return Logger.list({
 			text = state.search,
+			group = state.group,
 			onlyOwner = state.onlyMe and LocalPlayer.Name or nil,
 		})
 	end
@@ -137,6 +140,20 @@ function AnimationLogger.build(Tab, ctx)
 		Placeholder = "name, id or player",
 		Callback = function(text)
 			state.search = text:lower()
+			changed()
+		end,
+	})
+
+	local groups = { "All" }
+	table.move(Sources.GROUPS, 1, #Sources.GROUPS, 2, groups)
+
+	Log:AddDropdown({
+		Text = "Show",
+		Flag = "AnimShow",
+		Options = groups,
+		Default = "All",
+		Callback = function(value)
+			state.group = value ~= "All" and value or nil
 			changed()
 		end,
 	})
@@ -230,7 +247,7 @@ function AnimationLogger.build(Tab, ctx)
 		return {
 			Shorten(e.name, MAX_LINE),
 			"ID: " .. e.id,
-			owners and Shorten(owners, MAX_LINE) or "Saved, not played yet",
+			owners and Shorten(owners, MAX_LINE) or (e.fromGame and "In the game files, not seen yet" or "Saved, not played yet"),
 			"Times played: " .. e.plays
 		}
 	end

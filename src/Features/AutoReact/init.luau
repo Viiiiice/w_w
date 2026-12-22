@@ -1,9 +1,16 @@
+local Shorten = require("Util/Shorten")
 local Reactions = require("Features/AutoReact/Reactions")
 local Engine = require("Features/AutoReact/Engine")
 local HitboxView = require("Features/AutoReact/HitboxView")
 local GameMoves = require("Features/AutoReact/GameMoves")
+local Sources = require("Features/AutoReact/Sources")
+local Logger = require("Features/AnimationLogger/Logger")
+local Names = require("Features/AnimationLogger/Names")
 
 local DIGITS = { "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", [0] = "Zero" }
+
+local MISS_TIME = 6
+local MISS_GAP = 0.5
 
 local AutoReact = {
 	Title = "Auto react",
@@ -23,6 +30,12 @@ local function keyName(text)
 	return nil
 end
 
+local function nameOf(id)
+	local entry = Logger.get(id)
+
+	return entry and entry.name or Names.get(id) or "an unnamed attack"
+end
+
 local function buildMain(Tab, settings)
 	local Main = Tab:AddGroupbox({ Name = "Auto react", Side = "Left" })
 
@@ -35,7 +48,29 @@ local function buildMain(Tab, settings)
 		end,
 	}):AddKeybind({ Flag = "ReactEnabledKey", Mode = "Toggle" })
 
+	Main:AddToggle({
+		Text = "Say why it failed",
+		Description = "When a hit gets through, a notification tells you what went wrong.",
+		Flag = "ReactNotifyMiss",
+		Default = settings.explain,
+		Callback = function(value)
+			settings.explain = value
+		end,
+	})
+
 	Main:AddDivider()
+
+	Main:AddDropdown({
+		Text = "React to",
+		Description = "Markers you set by hand always work.",
+		Flag = "ReactSources",
+		Options = Sources.GROUPS,
+		Multi = true,
+		Default = settings.sources,
+		Callback = function(value)
+			settings.sources = value or {}
+		end,
+	})
 
 	Main:AddToggle({
 		Text = "React to learned animations",
@@ -188,10 +223,11 @@ local function buildTiming(Tab, settings, trove)
 end
 
 local function buildBlocking(Tab, settings)
-	local Blocking = Tab:AddGroupbox({ Name = "Attack blocking", Side = "Left" })
+	local Blocking = Tab:AddGroupbox({ Name = "Input blocking", Side = "Left" })
 
 	Blocking:AddToggle({
-		Text = "Block my attacks while parrying",
+		Text = "Block input",
+		Description = "Holds back your M1 and M2 from just before a parry until it's done, so your own swing can't cancel it.",
 		Flag = "ReactHoldInputs",
 		Default = settings.holdInputs,
 		Callback = function(value)
@@ -200,7 +236,7 @@ local function buildBlocking(Tab, settings)
 	})
 
 	Blocking:AddToggle({
-		Text = "Also block skill keys 1-0",
+		Text = "Block skill keys 1-0 too",
 		Flag = "ReactHoldSkills",
 		Default = settings.holdSkills,
 		Callback = function(value)
@@ -209,7 +245,7 @@ local function buildBlocking(Tab, settings)
 	})
 
 	Blocking:AddSlider({
-		Text = "Block after parry",
+		Text = "Keep blocking after the press",
 		Flag = "ReactHoldTime",
 		Suffix = " ms",
 		Default = math.floor(settings.holdTime * 1000 + 0.5),
@@ -334,6 +370,37 @@ local function buildView(Tab)
 		end,
 	})
 
+	View:AddToggle({
+		Text = "Show my own moves",
+		Flag = "ReactViewMine",
+		Default = HitboxView.mine,
+		Callback = function(value)
+			HitboxView.mine = value
+		end,
+	})
+
+	View:AddToggle({
+		Text = "Show through walls",
+		Flag = "ReactViewOnTop",
+		Default = HitboxView.onTop,
+		Callback = function(value)
+			HitboxView.onTop = value
+			HitboxView.redraw()
+		end,
+	})
+
+	View:AddDropdown({
+		Text = "Shape",
+		Description = "The game checks a ball, so a box's corners don't hit.",
+		Flag = "ReactViewShape",
+		Options = HitboxView.SHAPES,
+		Default = HitboxView.shape,
+		Callback = function(value)
+			HitboxView.shape = value or "Box"
+			HitboxView.redraw()
+		end,
+	})
+
 	View:AddSlider({
 		Text = "Draw range",
 		Flag = "ReactViewRange",
@@ -356,7 +423,7 @@ local function buildView(Tab)
 		Max = 90,
 		Step = 5,
 		Callback = function(value)
-			HitboxView.setTransparency(value / 100)
+			HitboxView.transparency = value / 100
 		end,
 	})
 
@@ -377,6 +444,29 @@ local function buildView(Tab)
 			HitboxView.colors.outside = color
 		end,
 	})
+
+	View:AddColorPicker({
+		Text = "My moves color",
+		Flag = "ReactViewMineColor",
+		Default = HitboxView.colors.mine,
+		Callback = function(color)
+			HitboxView.colors.mine = color
+		end,
+	})
+end
+
+local function watchMisses(ctx)
+	local last = 0
+
+	ctx.trove:Connect(Engine.Missed, function(id, reason)
+		local now = os.clock()
+		if now - last < MISS_GAP then
+			return
+		end
+
+		last = now
+		ctx.notify("Hit by " .. nameOf(id), reason, MISS_TIME)
+	end)
 end
 
 function AutoReact.build(Tab, ctx)
@@ -389,6 +479,7 @@ function AutoReact.build(Tab, ctx)
 	buildKeys(Tab, settings, ctx.notify)
 	buildHitboxes(Tab, settings, ctx.trove)
 	buildView(Tab)
+	watchMisses(ctx)
 
 	Engine.start(ctx.trove)
 end
@@ -399,7 +490,8 @@ function AutoReact.status()
 
 	return {
 		"Auto react: " .. (Engine.settings.enabled and "on" or "off"),
-		string.format("Ping: %d ms, pressing %d ms early", ping, early)
+		string.format("Ping: %d ms, pressing %d ms early", ping, early),
+		"Last hit taken: " .. (Engine.lastMiss and Shorten(nameOf(Engine.lastMiss), 22) or "none")
 	}
 end
 

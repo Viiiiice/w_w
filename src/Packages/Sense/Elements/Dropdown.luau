@@ -222,5 +222,7 @@ return function(groupbox: any, options: Types.DropdownOptions): any
 	end
 
 	buildOptions()
+	Base.describe(groupbox, options.Description)
+
 	return element
 end

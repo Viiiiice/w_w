@@ -60,5 +60,7 @@ return function(groupbox: any, options: Types.ToggleOptions): any
 	end
 
 	refresh()
+	Base.describe(groupbox, options.Description)
+
 	return element
 end

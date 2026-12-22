@@ -1,9 +1,11 @@
 local Services = require("Util/Services")
 local Trove = require("Packages/Trove")
 local Rig = require("Features/AnimationLogger/Rig")
+local HitEditor = require("Features/AnimationLogger/HitEditor")
 local Logger = require("Features/AnimationLogger/Logger")
 local Reactions = require("Features/AutoReact/Reactions")
 local GameMoves = require("Features/AutoReact/GameMoves")
+local Sources = require("Features/AutoReact/Sources")
 local Motion = require("Features/AutoReact/Motion")
 
 local UserInputService = Services.UserInputService
@@ -44,7 +46,8 @@ local SPEEDS = { 0.25, 0.5, 1, 1.5, 2 }
 local MAX_LIST_ITEMS = 200
 local LIST_WIDTH = 180
 local MARKER_WIDTH = 190
-local MIN_SIZE = Vector2.new(660, 430)
+local START_SIZE = Vector2.new(760, 540)
+local MIN_SIZE = Vector2.new(660, 490)
 local MAX_SIZE = Vector2.new(1600, 1000)
 local HIT_STEPS = { 0.1, 0.25, 0.5, 1 }
 local HIT_FIELDS = {
@@ -55,13 +58,37 @@ local HIT_FIELDS = {
 	{ "Offset Y", "offset", 2 },
 	{ "Offset Z", "offset", 3 },
 }
-local DEFAULT_HIT = { size = { 5, 5, 6 }, offset = { 0, 0, -3.5 } }
+local DEFAULT_HIT = { size = { 5, 5, 6 }, offset = { 0, 0, -3.5 }, shape = "Block" }
+local PRESETS = {
+	{ name = "Short swing", hit = DEFAULT_HIT },
+	{ name = "Long swing", hit = { size = { 6, 6, 10 }, offset = { 0, 0, -5.5 }, shape = "Block" } },
+	{ name = "Wide swing", hit = { size = { 10, 5, 7 }, offset = { 0, 0, -4 }, shape = "Block" } },
+	{ name = "Component size", hit = { size = { 12, 12, 12 }, offset = { 0, 0, -6 }, shape = "Ball" } },
+	{ name = "All around them", hit = { size = { 16, 16, 16 }, offset = { 0, 0, 0 }, shape = "Ball" } }
+}
+local FILTERS = {
+	{ "All", "Combat", "NPC" },
+	{ "Components", "Guess" },
+	{ "Parry", "Dash", "None" }
+}
+local FILTER_GROUPS = {
+	Combat = "Combat swings",
+	Components = "Components",
+	NPC = "NPC attacks"
+}
 local HIT_COLOR = Color3.fromRGB(255, 60, 60)
 local GAME_HIT_COLOR = Color3.fromRGB(255, 170, 50)
 local BLOCK_CAMERA_ACTION = "w_wPreviewBlockCamera"
 local MENU_WIDTH = 176
 local MENU_ROW = 18
-local TICK_REACH = 5
+local TICK_REACH = 7
+local SNAP_REACH = 5
+local CLICK_REACH = 4
+local DOUBLE_CLICK = 0.35
+local NUDGE = 0.01
+local MAX_ZOOM = 70
+local FOV = 40
+local EDIT_KEYS_ACTION = "w_wPreviewEditKeys"
 
 local library
 local gui
@@ -89,17 +116,21 @@ local state = {
 	lastListRefresh = 0,
 	lastThemeCheck = 0,
 	themeKey = "",
-	scrubbing = false,
-	orbiting = false,
 	cameraBlocked = false,
+	keysBound = false,
 	action = "Parry",
 	markerIndex = nil,
 	confirmClear = 0,
 	page = "Markers",
 	hitIndex = nil,
 	hitStepIndex = 3,
-	showAllHits = false,
+	showAllHits = true,
+	hitMode = "Move",
 	hitsDirty = true,
+	tickDrag = nil,
+	draft = nil,
+	lastClick = 0,
+	lastClickX = 0,
 }
 
 local function senseTheme()
@@ -438,8 +469,8 @@ local function matchesFilter(id)
 	local filter = state.listFilter
 	if filter == "All" then
 		return true
-	elseif filter == "Game" then
-		return GameMoves.reaction(id) ~= nil
+	elseif FILTER_GROUPS[filter] then
+		return Sources.groupOf(id) == FILTER_GROUPS[filter]
 	elseif filter == "Guess" then
 		local r = Reactions.get(id)
 		return r ~= nil and r.suggested == true
@@ -523,9 +554,20 @@ local function markerColor(action)
 end
 
 local function updateMarkerControls()
-	ui.actionLabel.Text = "Action: " .. state.action
-	themed[ui.actionLabel] = nil
-	ui.actionLabel.TextColor3 = markerColor(state.action)
+	for action, text in ui.actionLabels do
+		local picked = action == state.action
+		themed[text] = not picked and { TextColor3 = "DisabledTextColor" } or nil
+		text.TextColor3 = picked and markerColor(action) or color("DisabledTextColor")
+	end
+end
+
+local function tickTime(kind, index, t)
+	local drag = state.tickDrag
+	if drag and drag.kind == kind and drag.index == index then
+		return drag.t
+	end
+
+	return t
 end
 
 local function refreshTicks(markers)
@@ -536,25 +578,38 @@ local function refreshTicks(markers)
 		if not tick then
 			tick = {
 				line = new("Frame", {
-					AnchorPoint = Vector2.new(0.5, 0.5),
+					AnchorPoint = Vector2.new(0.5, 0),
 					BorderSizePixel = 0,
 					ZIndex = 4,
+					Parent = ui.timelineInner,
+				}),
+				knob = new("Frame", {
+					AnchorPoint = Vector2.new(0.5, 0),
+					BorderColor3 = Color3.new(0, 0, 0),
+					BorderSizePixel = 1,
+					ZIndex = 5,
 					Parent = ui.timelineInner,
 				}),
 			}
 			ui.ticks[i] = tick
 		end
 		local visible = length > 0
-		local x = visible and math.clamp(m.t / length, 0, 1) or 0
-		local c = markerColor(m.action)
+		local x = visible and math.clamp(tickTime("marker", i, m.t) / length, 0, 1) or 0
 		local selected = i == state.markerIndex
+		local c = markerColor(m.action)
 		tick.line.Visible = visible
 		tick.line.BackgroundColor3 = selected and color("FontColor") or c
-		tick.line.Position = UDim2.fromScale(x, 0.5)
-		tick.line.Size = UDim2.new(0, selected and 3 or 2, 1, selected and 8 or 4)
+		tick.line.Position = UDim2.fromScale(x, 0)
+		tick.line.Size = UDim2.new(0, selected and 2 or 1, 1, 0)
+		tick.knob.Visible = visible
+		tick.knob.BackgroundColor3 = c
+		tick.knob.BorderColor3 = selected and color("FontColor") or Color3.new(0, 0, 0)
+		tick.knob.Position = UDim2.new(x, 0, 0, 1)
+		tick.knob.Size = UDim2.fromOffset(7, 9)
 	end
 	for i = #markers + 1, #ui.ticks do
 		ui.ticks[i].line.Visible = false
+		ui.ticks[i].knob.Visible = false
 	end
 
 	local r = state.entry and Reactions.get(state.entry.id)
@@ -564,7 +619,7 @@ local function refreshTicks(markers)
 		local from = math.clamp(swing[1] / length, 0, 1)
 		local to = math.clamp(swing[3] / length, from, 1)
 		ui.swingBand.Position = UDim2.fromScale(from, 1)
-		ui.swingBand.Size = UDim2.new(to - from, 2, 0.3, 0)
+		ui.swingBand.Size = UDim2.new(to - from, 2, 1, 0)
 	end
 
 	local samples = r and r.samples or {}
@@ -620,7 +675,7 @@ local function refreshMarkers()
 			i,
 			markerColor(m.action):ToHex(),
 			m.action,
-			m.t
+			tickTime("marker", i, m.t)
 		)
 		setRowSelected(r, i == state.markerIndex)
 	end
@@ -638,7 +693,7 @@ local function refreshMarkers()
 	elseif ignored then
 		ui.markerInfo.Text = "Ignored: never reacted to."
 	elseif #markers == 0 then
-		ui.markerInfo.Text = "Right-click the timeline to add one."
+		ui.markerInfo.Text = "Press + Parry, or double-click the timeline."
 	elseif r and r.suggested then
 		local landed = Reactions.hitTime(r)
 		if landed then
@@ -709,17 +764,20 @@ local function refreshHitTicks(hits, game)
 		if not tick then
 			tick = new("Frame", {
 				AnchorPoint = Vector2.new(0.5, 1),
-				BorderSizePixel = 0,
-				ZIndex = 4,
+				BorderColor3 = Color3.new(0, 0, 0),
+				BorderSizePixel = 1,
+				ZIndex = 5,
 				Parent = ui.timelineInner,
 			})
 			ui.hitTicks[i] = tick
 		end
 		local selected = state.page == "Hitboxes" and i == state.hitIndex
+		local x = length > 0 and math.clamp(tickTime("hit", i, h.t) / length, 0, 1) or 0
 		tick.Visible = length > 0
-		tick.BackgroundColor3 = selected and color("FontColor") or (game and GAME_HIT_COLOR or HIT_COLOR)
-		tick.Position = UDim2.fromScale(length > 0 and math.clamp(h.t / length, 0, 1) or 0, 1)
-		tick.Size = UDim2.new(0, selected and 4 or 3, 0.5, 0)
+		tick.BackgroundColor3 = game and GAME_HIT_COLOR or HIT_COLOR
+		tick.BorderColor3 = selected and color("FontColor") or Color3.new(0, 0, 0)
+		tick.Position = UDim2.new(x, 0, 1, -1)
+		tick.Size = UDim2.fromOffset(9, 7)
 	end
 	for i = #hits + 1, #ui.hitTicks do
 		ui.hitTicks[i].Visible = false
@@ -728,6 +786,15 @@ end
 
 local function hitStep()
 	return HIT_STEPS[state.hitStepIndex]
+end
+
+local function drawn(i, h)
+	local draft = state.draft
+	if draft and draft.index == i then
+		return { t = h.t, shape = h.shape, size = draft.size, offset = draft.offset }
+	end
+
+	return h
 end
 
 local function refreshHits()
@@ -749,8 +816,8 @@ local function refreshHits()
 			'%d. <font color="#%s">%.2fs</font> %s%s',
 			i,
 			(game and GAME_HIT_COLOR or HIT_COLOR):ToHex(),
-			h.t,
-			hitSize(h),
+			tickTime("hit", i, h.t),
+			hitSize(drawn(i, h)),
 			game and " game" or (h.manual and "" or " rec")
 		)
 		setRowSelected(r, i == state.hitIndex)
@@ -760,13 +827,18 @@ local function refreshHits()
 	end
 
 	local h = state.hitIndex and hits[state.hitIndex]
-	local source = h or DEFAULT_HIT
+	local source = h and drawn(state.hitIndex, h) or DEFAULT_HIT
+	local textKey = h and "FontColor" or "DisabledTextColor"
 	for _, f in ipairs(ui.hitFields) do
-		f.value.Text = string.format("%s %.2f", f.name, source[f.key][f.axis])
-		themed[f.value] = { TextColor3 = h and "FontColor" or "DisabledTextColor" }
-		f.value.TextColor3 = color(h and "FontColor" or "DisabledTextColor")
+		if not f.value:IsFocused() then
+			f.value.Text = string.format("%.2f", source[f.key][f.axis])
+		end
+		themed[f.value] = { TextColor3 = textKey }
+		f.value.TextColor3 = color(textKey)
 	end
-	ui.hitStepLabel.Text = string.format("Step: %g", hitStep())
+	ui.hitStepLabel.Text = string.format("Snap: %g", hitStep())
+	ui.hitModeLabel.Text = state.hitMode == "Move" and "Handles: move" or "Handles: resize"
+	ui.shapeLabel.Text = source.shape == "Ball" and "Shape: ball" or "Shape: box"
 	ui.showAllLabel.Text = state.showAllHits and "Show all: on" or "Show all: off"
 
 	if not state.entry then
@@ -774,9 +846,9 @@ local function refreshHits()
 	elseif game then
 		ui.hitInfo.Text = h and "Game hitbox, editing copies it." or "Game hitbox. Select it to edit."
 	elseif not h then
-		ui.hitInfo.Text = #hits == 0 and "Right-click the timeline to add one." or "Select a hitbox to edit it."
+		ui.hitInfo.Text = #hits == 0 and "Press + Hitbox to add one." or "Click a hitbox to edit it."
 	else
-		ui.hitInfo.Text = string.format("Hitbox %d at %.2fs.", state.hitIndex, h.t)
+		ui.hitInfo.Text = string.format("Hitbox %d at %.2fs.", state.hitIndex, tickTime("hit", state.hitIndex, h.t))
 	end
 
 	refreshHitTicks(hits, game ~= nil)
@@ -808,6 +880,11 @@ function PreviewWindow.selectMarker(index)
 	state.markersDirty = true
 end
 
+local function fitHit(h)
+	local needed = HitEditor.fitZoom(h, FOV, ui.viewport.AbsoluteSize)
+	state.zoom = math.clamp(math.max(state.zoom, needed), 2, MAX_ZOOM)
+end
+
 function PreviewWindow.selectHit(index)
 	local h = shownHits()[index]
 	if not h then
@@ -815,6 +892,7 @@ function PreviewWindow.selectHit(index)
 	end
 	state.hitIndex = index
 	pauseAt(h.t)
+	fitHit(h)
 	state.hitsDirty = true
 end
 
@@ -837,15 +915,56 @@ local function deleteHit()
 	state.hitIndex = nil
 end
 
-local function addHit(t)
-	local from = shownHits()[state.hitIndex or 0] or DEFAULT_HIT
+local function addHit(t, preset)
+	local from = preset or shownHits()[state.hitIndex or 0] or DEFAULT_HIT
 	adoptGameHits()
 	state.hitIndex = Reactions.addManualHit(state.entry.id, t, from.size, from.offset, from.shape)
+	fitHit(from)
 end
 
 local function editSelected(fields)
 	if state.entry and state.markerIndex then
 		state.markerIndex = Reactions.updateMarker(state.entry.id, state.markerIndex, fields)
+	end
+end
+
+local function deleteMarker()
+	if state.entry and state.markerIndex then
+		Reactions.removeMarker(state.entry.id, state.markerIndex)
+		state.markerIndex = nil
+	end
+end
+
+local function selectedItem()
+	if state.page == "Hitboxes" then
+		return state.hitIndex and shownHits()[state.hitIndex]
+	end
+
+	return state.markerIndex and currentMarkers()[state.markerIndex]
+end
+
+local function moveSelected(t)
+	t = math.max(0, math.floor(t * 100 + 0.5) / 100)
+	if state.page == "Hitboxes" then
+		editHit({ t = t })
+	else
+		editSelected({ t = t })
+	end
+	pauseAt(t)
+end
+
+local function nudgeSelected(amount)
+	local item = selectedItem()
+	if item then
+		moveSelected(item.t + amount)
+	end
+end
+
+local function deleteSelected()
+	if state.page == "Hitboxes" then
+		deleteHit()
+	else
+		deleteMarker()
 	end
 end
 
@@ -857,31 +976,32 @@ local function pressed(input)
 	return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
 end
 
-local function moved(input)
-	return input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch
+local function mouse()
+	return UserInputService:GetMouseLocation() - GuiService:GetGuiInset()
 end
 
-local function follow(key, step)
-	local last = UserInputService:GetMouseLocation()
+local function follow(step, finish, button)
+	local last = mouse()
 	step(last)
+
 	local drag = Trove.new()
 	drag:Connect(RunService.RenderStepped, function()
-		local mouse = UserInputService:GetMouseLocation()
-		if mouse ~= last then
-			last = mouse
-			step(mouse)
+		local at = mouse()
+		if at ~= last then
+			last = at
+			step(at)
 		end
 	end)
 	drag:Connect(UserInputService.InputEnded, function(input)
-		if pressed(input) then
-			uiTrove:Set(key, nil)
+		local kind = input.UserInputType
+		if kind == (button or Enum.UserInputType.MouseButton1) or kind == Enum.UserInputType.Touch then
+			uiTrove:Set("pointer", nil)
+			if finish then
+				finish(last)
+			end
 		end
 	end)
-	uiTrove:Set(key, drag)
-end
-
-local function mouse()
-	return UserInputService:GetMouseLocation() - GuiService:GetGuiInset()
+	uiTrove:Set("pointer", drag)
 end
 
 local function inside(object, point)
@@ -1047,9 +1167,46 @@ local function openMenu(point, items)
 	uiTrove:Set("menu", menu)
 end
 
-local function addHitAt(t)
-	addHit(t)
+local function noAnimation()
+	if state.entry and state.track then
+		return false
+	end
+	setStatus("Pick an animation first.", true)
+
+	return true
+end
+
+local function addHitAt(t, preset)
+	if noAnimation() then
+		return
+	end
+
+	pauseAt(t)
+	addHit(t, preset)
 	ui.setPage("Hitboxes")
+	setStatus(string.format("Added a hitbox at %.2fs. Drag it to move it.", t))
+end
+
+local function addMarkerAt(t, action)
+	if noAnimation() then
+		return
+	end
+
+	pauseAt(t)
+	state.action = action
+	updateMarkerControls()
+	state.markerIndex = Reactions.addMarker(state.entry.id, t, action)
+	ui.setPage("Markers")
+	setStatus(string.format("Added %s at %.2fs. Drag it on the timeline to move it.", action, t))
+end
+
+local function playhead()
+	local track = state.track
+	if not track then
+		return 0
+	end
+
+	return state.finished and track.Length or math.clamp(track.TimePosition, 0, math.max(track.Length, 0))
 end
 
 local function spotMenu(point, t)
@@ -1060,10 +1217,7 @@ local function spotMenu(point, t)
 			text = "Add " .. action,
 			dot = markerColor(action),
 			run = function()
-				state.action = action
-				updateMarkerControls()
-				state.markerIndex = Reactions.addMarker(state.entry.id, t, action)
-				ui.setPage("Markers")
+				addMarkerAt(t, action)
 			end,
 		})
 	end
@@ -1147,13 +1301,41 @@ local function markerMenu(point, index)
 	table.insert(items, {
 		text = "Delete marker",
 		color = color("RiskColor"),
-		run = function()
-			if state.entry and state.markerIndex then
-				Reactions.removeMarker(state.entry.id, state.markerIndex)
-				state.markerIndex = nil
-			end
-		end,
+		run = deleteMarker,
 	})
+	openMenu(point, items)
+end
+
+local function toggleShape()
+	local h = state.hitIndex and shownHits()[state.hitIndex]
+	if not h then
+		setStatus("Select or add a hitbox first.", true)
+		return
+	end
+	if h.shape == "Ball" then
+		editHit({ shape = "Block" })
+	else
+		local d = math.max(h.size[1], h.size[2], h.size[3])
+		editHit({ shape = "Ball", size = { d, d, d } })
+	end
+end
+
+local function presetMenu(point)
+	if noAnimation() then
+		return
+	end
+
+	local t = playhead()
+	local items = { { header = string.format("New hitbox at %.2fs", t) } }
+	for _, preset in PRESETS do
+		table.insert(items, {
+			text = preset.name,
+			dot = HIT_COLOR,
+			run = function()
+				addHitAt(t, preset.hit)
+			end,
+		})
+	end
 	openMenu(point, items)
 end
 
@@ -1194,14 +1376,7 @@ local function hitMenu(point, index)
 	end
 	table.insert(items, {
 		text = h.shape == "Ball" and "Change to box" or "Change to ball",
-		run = function()
-			if h.shape == "Ball" then
-				editHit({ shape = "Block" })
-			else
-				local d = math.max(h.size[1], h.size[2], h.size[3])
-				editHit({ shape = "Ball", size = { d, d, d } })
-			end
-		end,
+		run = toggleShape,
 	})
 	if not game then
 		table.insert(items, {
@@ -1220,22 +1395,237 @@ local function hitMenu(point, index)
 	openMenu(point, items)
 end
 
+local function tickUnder(point)
+	local markerAt = nearestTick(currentMarkers(), point.X)
+	local hitAt = nearestTick(shownHits(), point.X)
+	local lowerHalf = point.Y > ui.timeline.AbsolutePosition.Y + ui.timeline.AbsoluteSize.Y / 2
+	if hitAt and (lowerHalf or not markerAt) then
+		return "hit", hitAt
+	elseif markerAt then
+		return "marker", markerAt
+	end
+
+	return nil
+end
+
 local function timelineMenu(point)
 	local t = timelineTime(point.X)
 	if not state.entry or not t then
 		setStatus("Pick an animation first.", true)
 		return
 	end
-	local lowerHalf = point.Y > ui.timeline.AbsolutePosition.Y + ui.timeline.AbsoluteSize.Y / 2
-	local markerAt = nearestTick(currentMarkers(), point.X)
-	local hitAt = nearestTick(shownHits(), point.X)
-	if hitAt and (lowerHalf or not markerAt) then
-		hitMenu(point, hitAt)
-	elseif markerAt then
-		markerMenu(point, markerAt)
+
+	local kind, index = tickUnder(point)
+	if kind == "hit" then
+		hitMenu(point, index)
+	elseif kind == "marker" then
+		markerMenu(point, index)
 	else
 		spotMenu(point, t)
 	end
+end
+
+local function snapTime(t, kind)
+	local reach = SNAP_REACH / ui.timeline.AbsoluteSize.X * state.track.Length
+	local best, bestGap = math.floor(t * 100 + 0.5) / 100, reach
+	local function try(other)
+		if other and math.abs(other - t) < bestGap then
+			best, bestGap = other, math.abs(other - t)
+		end
+	end
+
+	try(Reactions.hitTime(Reactions.get(state.entry.id)))
+	for _, item in ipairs(kind == "marker" and shownHits() or currentMarkers()) do
+		try(item.t)
+	end
+
+	return best
+end
+
+local function dragTick(kind, index)
+	if kind == "hit" then
+		PreviewWindow.selectHit(index)
+		ui.setPage("Hitboxes")
+	else
+		PreviewWindow.selectMarker(index)
+		ui.setPage("Markers")
+	end
+
+	local item = selectedItem()
+	local startX = mouse().X
+	local moving = false
+	follow(function(at)
+		moving = moving or math.abs(at.X - startX) >= CLICK_REACH
+		if not moving or not state.track then
+			return
+		end
+
+		local t = snapTime(timelineTime(at.X), kind)
+		state.tickDrag = { kind = kind, index = index, t = t }
+		state.track.TimePosition = math.clamp(t, 0, state.track.Length)
+		state.markersDirty = true
+		state.hitsDirty = true
+	end, function()
+		local drag = state.tickDrag
+		state.tickDrag = nil
+		state.markersDirty = true
+		state.hitsDirty = true
+		if drag and item and drag.t ~= item.t then
+			moveSelected(drag.t)
+		end
+	end)
+end
+
+local function seek(x)
+	local track = state.track
+	local t = timelineTime(x)
+	if not t then
+		return
+	end
+	if not track.IsPlaying then
+		track:Play(0)
+		state.finished = false
+	end
+	track.TimePosition = t
+	track:AdjustSpeed(0)
+end
+
+local function pressTimeline(point)
+	if not state.track or state.track.Length <= 0 then
+		return
+	end
+
+	local kind, index = tickUnder(point)
+	if kind then
+		dragTick(kind, index)
+		return
+	end
+
+	local now = os.clock()
+	local double = now - state.lastClick < DOUBLE_CLICK and math.abs(point.X - state.lastClickX) < CLICK_REACH
+	state.lastClick, state.lastClickX = double and 0 or now, point.X
+	if double then
+		local t = timelineTime(point.X)
+		if state.page == "Hitboxes" then
+			addHitAt(t)
+		else
+			addMarkerAt(t, state.action)
+		end
+		return
+	end
+
+	follow(function(at)
+		seek(at.X)
+	end, applySpeed)
+end
+
+local function view()
+	return {
+		camera = ui.camera.CFrame,
+		fov = FOV,
+		size = ui.viewport.AbsoluteSize
+	}
+end
+
+local function rigRoot()
+	local part = state.rig and state.rig.PrimaryPart
+
+	return part and part.CFrame
+end
+
+local function isHitShown(i, h)
+	local editing = state.page == "Hitboxes"
+
+	return (editing and (i == state.hitIndex or state.showAllHits)) or math.abs(playhead() - h.t) < 0.12
+end
+
+local function orbit(button, onClick)
+	local start = mouse()
+	local last = start
+	local moving = false
+	follow(function(at)
+		moving = moving or (at - start).Magnitude >= CLICK_REACH
+		if moving then
+			local delta = at - last
+			state.yaw -= delta.X * 0.01
+			state.pitch = math.clamp(state.pitch + delta.Y * 0.01, -1.5, 1.5)
+		end
+		last = at
+	end, function()
+		if not moving and onClick then
+			onClick()
+		end
+	end, button)
+end
+
+local function dragHit(index, dragged)
+	local corner = ui.viewport.AbsolutePosition
+	follow(function(at)
+		local size, offset = dragged(at - corner)
+		if size then
+			state.draft = { index = index, size = size, offset = offset }
+			state.hitsDirty = true
+		end
+	end, function()
+		local draft = state.draft
+		local h = shownHits()[index]
+		state.draft = nil
+		state.hitsDirty = true
+		if not draft or not h then
+			return
+		end
+
+		for i = 1, 3 do
+			if draft.size[i] ~= h.size[i] or draft.offset[i] ~= h.offset[i] then
+				editHit({ size = draft.size, offset = draft.offset })
+				return
+			end
+		end
+	end)
+end
+
+local function pressViewport(point)
+	local root = rigRoot()
+	if not root then
+		return
+	end
+
+	local at = point - ui.viewport.AbsolutePosition
+	local now = view()
+	local hits = shownHits()
+	local selected = state.page == "Hitboxes" and state.hitIndex and hits[state.hitIndex]
+	if selected then
+		local knob = HitEditor.knobUnder(now, at, root, selected, state.hitMode)
+		if knob then
+			dragHit(state.hitIndex, HitEditor.dragKnob(now, at, root, selected, knob, state.hitMode, hitStep()))
+			return
+		end
+		if HitEditor.hitUnder(now, at, root, { selected }, function() return true end) then
+			dragHit(state.hitIndex, HitEditor.dragBody(now, at, root, selected, hitStep()))
+			return
+		end
+	end
+
+	local under = HitEditor.hitUnder(now, at, root, hits, isHitShown)
+	orbit(Enum.UserInputType.MouseButton1, function()
+		if under then
+			PreviewWindow.selectHit(under)
+			ui.setPage("Hitboxes")
+		elseif state.hitIndex then
+			state.hitIndex = nil
+			state.hitsDirty = true
+		end
+	end)
+end
+
+local function rightPressViewport(point)
+	local root = rigRoot()
+	local under = root and HitEditor.hitUnder(view(), point - ui.viewport.AbsolutePosition, root, shownHits(), isHitShown)
+	orbit(Enum.UserInputType.MouseButton2, function()
+		if under then
+			hitMenu(point, under)
+		end
+	end)
 end
 
 local function build()
@@ -1249,8 +1639,8 @@ local function build()
 	})
 
 	local outer = new("Frame", {
-		Size = UDim2.fromOffset(720, 470),
-		Position = UDim2.new(0.5, -360, 0.5, -235),
+		Size = UDim2.fromOffset(START_SIZE.X, START_SIZE.Y),
+		Position = UDim2.new(0.5, -START_SIZE.X / 2, 0.5, -START_SIZE.Y / 2),
 		BorderSizePixel = 0,
 		Parent = gui,
 	})
@@ -1320,10 +1710,10 @@ local function build()
 		if not pressed(input) or input.Position.Y - outer.AbsolutePosition.Y > 25 then
 			return
 		end
-		local start = UserInputService:GetMouseLocation()
+		local start = mouse()
 		local startPos = outer.AbsolutePosition - gui.AbsolutePosition
-		follow("drag", function(mouse)
-			local d = mouse - start
+		follow(function(at)
+			local d = at - start
 			outer.Position = UDim2.fromOffset(math.round(startPos.X + d.X), math.round(startPos.Y + d.Y))
 		end)
 	end)
@@ -1377,14 +1767,6 @@ local function build()
 		state.listDirty = true
 	end)
 
-	local filters = { "All" }
-	for _, action in ipairs(Reactions.ACTIONS) do
-		table.insert(filters, action)
-	end
-	table.insert(filters, "Game")
-	table.insert(filters, "Guess")
-	table.insert(filters, "None")
-
 	ui.filterLabels = {}
 	local function setFilter(name)
 		state.listFilter = name
@@ -1396,23 +1778,20 @@ local function build()
 		state.listDirty = true
 	end
 
-	local perRow = 3
-	local rows = math.ceil(#filters / perRow)
-	local filterRow
-	for i, name in ipairs(filters) do
-		if (i - 1) % perRow == 0 then
-			filterRow = row(side, UDim2.fromOffset(0, 25 + math.floor((i - 1) / perRow) * 22))
+	for i, names in ipairs(FILTERS) do
+		local filterRow = row(side, UDim2.fromOffset(0, 25 + (i - 1) * 22))
+		for _, name in ipairs(names) do
+			local width = UDim2.new(1 / #names, -4 * (#names - 1) / #names, 0, 20)
+			local filterButton
+			filterButton, ui.filterLabels[name] = button(filterRow, name, width)
+			uiTrove:Connect(filterButton.MouseButton1Click, function()
+				setFilter(name)
+			end)
 		end
-		local inRow = math.min(perRow, #filters - math.floor((i - 1) / perRow) * perRow)
-		local filterButton
-		filterButton, ui.filterLabels[name] = button(filterRow, name, UDim2.new(1 / inRow, -4 * (inRow - 1) / inRow, 0, 20))
-		uiTrove:Connect(filterButton.MouseButton1Click, function()
-			setFilter(name)
-		end)
 	end
 	setFilter(state.listFilter)
 
-	local listTop = 25 + rows * 22 + 3
+	local listTop = 25 + #FILTERS * 22 + 3
 	ui.list = scrollList(side, UDim2.fromOffset(0, listTop), UDim2.new(1, 0, 1, -listTop))
 	ui.empty = label({
 		Size = UDim2.new(1, 0, 0, 36),
@@ -1443,7 +1822,7 @@ local function build()
 	)
 
 	ui.viewport = new("ViewportFrame", {
-		Size = UDim2.new(1, 0, 1, -98),
+		Size = UDim2.new(1, 0, 1, -135),
 		BorderSizePixel = 1,
 		Ambient = Color3.fromRGB(170, 170, 180),
 		LightColor = Color3.fromRGB(255, 255, 255),
@@ -1452,55 +1831,46 @@ local function build()
 	})
 	theme(ui.viewport, { BackgroundColor3 = "MainColor", BorderColor3 = "OutlineColor" })
 	ui.world = new("WorldModel", { Parent = ui.viewport })
-	ui.camera = new("Camera", { FieldOfView = 40, Parent = ui.viewport })
+	ui.camera = new("Camera", { FieldOfView = FOV, Parent = ui.viewport })
 	ui.viewport.CurrentCamera = ui.camera
-	label({
+	ui.drawHit = HitEditor.overlay(ui.viewport)
+	ui.hint = label({
 		Size = UDim2.new(1, -8, 0, 14),
 		Position = UDim2.new(0, 4, 1, -16),
-		Text = "drag to rotate • scroll to zoom",
+		Text = "",
 		TextSize = 12,
 		TextTransparency = 0.3,
 		TextXAlignment = Enum.TextXAlignment.Right,
 		ColorKey = "DisabledTextColor",
+		ZIndex = 4,
+		Parent = ui.viewport,
+	})
+	ui.time = label({
+		Size = UDim2.new(1, -8, 0, 14),
+		Position = UDim2.fromOffset(4, 3),
+		Text = "0.00s / 0.00s",
+		TextSize = 12,
+		ZIndex = 4,
 		Parent = ui.viewport,
 	})
 
-	do
-		local ORBIT_BUTTONS = {
-			[Enum.UserInputType.MouseButton1] = true,
-			[Enum.UserInputType.MouseButton2] = true,
-			[Enum.UserInputType.Touch] = true,
-		}
-		local lastPos
-		uiTrove:Connect(ui.viewport.InputBegan, function(input)
-			if ORBIT_BUTTONS[input.UserInputType] then
-				state.orbiting = true
-				lastPos = input.Position
-			end
-		end)
-		uiTrove:Connect(ui.viewport.InputChanged, function(input)
-			if input.UserInputType == Enum.UserInputType.MouseWheel then
-				state.zoom = math.clamp(state.zoom - input.Position.Z * 0.8, 2, 40)
-			end
-		end)
-		uiTrove:Connect(UserInputService.InputChanged, function(input)
-			if state.orbiting and moved(input) then
-				local delta = input.Position - lastPos
-				lastPos = input.Position
-				state.yaw -= delta.X * 0.01
-				state.pitch = math.clamp(state.pitch + delta.Y * 0.01, -1.2, 1.2)
-			end
-		end)
-		uiTrove:Connect(UserInputService.InputEnded, function(input)
-			if ORBIT_BUTTONS[input.UserInputType] then
-				state.orbiting = false
-			end
-		end)
-	end
+	uiTrove:Connect(ui.viewport.InputBegan, function(input)
+		local point = Vector2.new(input.Position.X, input.Position.Y)
+		if pressed(input) then
+			pressViewport(point)
+		elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
+			rightPressViewport(point)
+		end
+	end)
+	uiTrove:Connect(ui.viewport.InputChanged, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseWheel then
+			state.zoom = math.clamp(state.zoom - input.Position.Z * math.max(0.8, state.zoom * 0.08), 2, MAX_ZOOM)
+		end
+	end)
 
 	ui.timeline = new("TextButton", {
-		Size = UDim2.new(1, 0, 0, 15),
-		Position = UDim2.new(0, 0, 1, -90),
+		Size = UDim2.new(1, 0, 0, 28),
+		Position = UDim2.new(0, 0, 1, -126),
 		BorderSizePixel = 1,
 		AutoButtonColor = false,
 		Text = "",
@@ -1521,20 +1891,21 @@ local function build()
 		ZIndex = 2,
 		Parent = ui.timelineInner,
 	})
-	theme(ui.progress, { BackgroundColor3 = "AccentColor" })
-	ui.time = label({
-		Size = UDim2.fromScale(1, 1),
-		Text = "0.00s / 0.00s",
-		TextSize = 12,
-		TextXAlignment = Enum.TextXAlignment.Center,
-		ZIndex = 5,
+	theme(ui.progress, { BackgroundColor3 = "OutlineColor" })
+	ui.head = new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0),
+		Size = UDim2.new(0, 1, 1, 0),
+		BorderSizePixel = 0,
+		ZIndex = 6,
 		Parent = ui.timelineInner,
 	})
+	theme(ui.head, { BackgroundColor3 = "FontColor" })
 	ui.ticks = {}
+	ui.addLabels = {}
 	ui.sampleTicks = {}
 	ui.swingBand = new("Frame", {
 		AnchorPoint = Vector2.new(0, 1),
-		BackgroundTransparency = 0.6,
+		BackgroundTransparency = 0.8,
 		BorderSizePixel = 0,
 		Visible = false,
 		ZIndex = 3,
@@ -1543,38 +1914,31 @@ local function build()
 	theme(ui.swingBand, { BackgroundColor3 = "FontColor" })
 	ui.hitTicks = {}
 
-	local function seek(x)
-		local track = state.track
-		local t = timelineTime(x)
-		if not t then
-			return
-		end
-		if not track.IsPlaying then
-			track:Play(0)
-			state.finished = false
-		end
-		track.TimePosition = t
-		track:AdjustSpeed(0)
-	end
-
 	uiTrove:Connect(ui.timeline.InputBegan, function(input)
+		local point = Vector2.new(input.Position.X, input.Position.Y)
 		if pressed(input) then
-			state.scrubbing = true
-			seek(input.Position.X)
+			pressTimeline(point)
 		elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
-			timelineMenu(Vector2.new(input.Position.X, input.Position.Y))
+			timelineMenu(point)
 		end
 	end)
-	uiTrove:Connect(UserInputService.InputChanged, function(input)
-		if state.scrubbing and moved(input) then
-			seek(input.Position.X)
-		end
-	end)
-	uiTrove:Connect(UserInputService.InputEnded, function(input)
-		if state.scrubbing and pressed(input) then
-			state.scrubbing = false
-			applySpeed()
-		end
+
+	local addRow = row(content, UDim2.new(0, 0, 1, -92))
+	local third = UDim2.new(1 / 3, -3, 0, 20)
+	for _, action in ipairs(Reactions.ACTIONS) do
+		local addButton, addLabel = button(addRow, "+ " .. action, third)
+		themed[addLabel] = nil
+		addLabel.TextColor3 = markerColor(action)
+		ui.addLabels[action] = addLabel
+		uiTrove:Connect(addButton.MouseButton1Click, function()
+			addMarkerAt(playhead(), action)
+		end)
+	end
+	local addHitButton, addHitLabel = button(addRow, "+ Hitbox", third)
+	themed[addHitLabel] = nil
+	addHitLabel.TextColor3 = HIT_COLOR
+	uiTrove:Connect(addHitButton.MouseButton1Click, function()
+		addHitAt(playhead())
 	end)
 
 	local row1 = row(content, UDim2.new(0, 0, 1, -68))
@@ -1686,39 +2050,40 @@ local function build()
 		end)
 	end
 
-	local actionButton
-	actionButton, ui.actionLabel = button(markers, "Action: Parry", UDim2.new(1, 0, 0, 20))
-	uiTrove:Connect(actionButton.MouseButton1Click, function()
-		local i = table.find(Reactions.ACTIONS, state.action) or 0
-		state.action = Reactions.ACTIONS[i % #Reactions.ACTIONS + 1]
-		updateMarkerControls()
-		editSelected({ action = state.action })
-	end)
+	ui.actionLabels = {}
+	local actionRow = row(markers, UDim2.fromOffset(0, 0))
+	for _, action in ipairs(Reactions.ACTIONS) do
+		local actionButton
+		actionButton, ui.actionLabels[action] = button(actionRow, action, UDim2.new(0.5, -2, 0, 20))
+		uiTrove:Connect(actionButton.MouseButton1Click, function()
+			state.action = action
+			updateMarkerControls()
+			editSelected({ action = action })
+		end)
+	end
 
-	local add = button(markers, "Add marker here", UDim2.new(1, 0, 0, 20))
-	add.Position = UDim2.fromOffset(0, 25)
-	uiTrove:Connect(add.MouseButton1Click, function()
-		if not state.entry or not state.track then
-			setStatus("Pick an animation first.", true)
-			return
-		end
-		state.markerIndex = Reactions.addMarker(state.entry.id, state.track.TimePosition, state.action)
-	end)
+	local function editRow(parent, y)
+		local nudgeRow = row(parent, UDim2.fromOffset(0, y))
+		local earlier = button(nudgeRow, "10 ms earlier", UDim2.new(0.5, -2, 0, 20))
+		uiTrove:Connect(earlier.MouseButton1Click, function()
+			nudgeSelected(-NUDGE)
+		end)
+		local later = button(nudgeRow, "10 ms later", UDim2.new(0.5, -2, 0, 20))
+		uiTrove:Connect(later.MouseButton1Click, function()
+			nudgeSelected(NUDGE)
+		end)
 
-	local editRow = row(markers, UDim2.fromOffset(0, 50))
-	local move = button(editRow, "Move here", UDim2.new(0.5, -2, 0, 20))
-	uiTrove:Connect(move.MouseButton1Click, function()
-		if state.track then
-			editSelected({ t = state.track.TimePosition })
-		end
-	end)
-	local delete = button(editRow, "Delete", UDim2.new(0.5, -2, 0, 20))
-	uiTrove:Connect(delete.MouseButton1Click, function()
-		if state.entry and state.markerIndex then
-			Reactions.removeMarker(state.entry.id, state.markerIndex)
-			state.markerIndex = nil
-		end
-	end)
+		local moveRow = row(parent, UDim2.fromOffset(0, y + 25))
+		local move = button(moveRow, "To playhead", UDim2.new(0.5, -2, 0, 20))
+		uiTrove:Connect(move.MouseButton1Click, function()
+			if selectedItem() then
+				moveSelected(playhead())
+			end
+		end)
+		local delete = button(moveRow, "Delete", UDim2.new(0.5, -2, 0, 20))
+		uiTrove:Connect(delete.MouseButton1Click, deleteSelected)
+	end
+	editRow(markers, 25)
 
 	ui.markerList = scrollList(markers, UDim2.fromOffset(0, 77), UDim2.new(1, 0, 1, -159))
 	ui.markerRows = {}
@@ -1766,37 +2131,26 @@ local function build()
 		end
 	end)
 
-	local addHere = button(hitPage, "Add hitbox here", UDim2.new(1, 0, 0, 20))
-	uiTrove:Connect(addHere.MouseButton1Click, function()
-		if not state.entry or not state.track then
-			setStatus("Pick an animation first.", true)
-			return
-		end
-		addHit(state.track.TimePosition)
+	local preset = button(hitPage, "Add from preset", UDim2.new(1, 0, 0, 20))
+	uiTrove:Connect(preset.MouseButton1Click, function()
+		presetMenu(preset.AbsolutePosition + Vector2.new(0, preset.AbsoluteSize.Y + 1))
+	end)
+	editRow(hitPage, 25)
+
+	local modeButton
+	modeButton, ui.hitModeLabel = button(hitPage, "Handles: move", UDim2.new(1, 0, 0, 20))
+	modeButton.Position = UDim2.fromOffset(0, 75)
+	uiTrove:Connect(modeButton.MouseButton1Click, function()
+		state.hitMode = state.hitMode == "Move" and "Resize" or "Move"
+		state.hitsDirty = true
 	end)
 
-	local hitEdit = row(hitPage, UDim2.fromOffset(0, 25))
-	local moveHit = button(hitEdit, "Move here", UDim2.new(0.5, -2, 0, 20))
-	uiTrove:Connect(moveHit.MouseButton1Click, function()
-		if state.track then
-			editHit({ t = state.track.TimePosition })
-		end
-	end)
-	local deleteButton = button(hitEdit, "Delete", UDim2.new(0.5, -2, 0, 20))
-	uiTrove:Connect(deleteButton.MouseButton1Click, deleteHit)
-
-	local hitTools = row(hitPage, UDim2.fromOffset(0, 50))
-	local snap = button(hitTools, "To marker", UDim2.new(0.5, -2, 0, 20))
-	uiTrove:Connect(snap.MouseButton1Click, function()
-		local m = state.markerIndex and currentMarkers()[state.markerIndex]
-		if not m then
-			setStatus("Select a marker first.", true)
-			return
-		end
-		editHit({ t = m.t })
-	end)
+	local shapeRow = row(hitPage, UDim2.fromOffset(0, 100))
+	local shapeButton
+	shapeButton, ui.shapeLabel = button(shapeRow, "Shape: box", UDim2.new(0.5, -2, 0, 20))
+	uiTrove:Connect(shapeButton.MouseButton1Click, toggleShape)
 	local stepButton
-	stepButton, ui.hitStepLabel = button(hitTools, "Step: 0.5", UDim2.new(0.5, -2, 0, 20))
+	stepButton, ui.hitStepLabel = button(shapeRow, "Snap: 0.5", UDim2.new(0.5, -2, 0, 20))
 	uiTrove:Connect(stepButton.MouseButton1Click, function()
 		state.hitStepIndex = state.hitStepIndex % #HIT_STEPS + 1
 		state.hitsDirty = true
@@ -1804,46 +2158,69 @@ local function build()
 
 	ui.hitFields = {}
 	for i, def in ipairs(HIT_FIELDS) do
-		local fieldRow = row(hitPage, UDim2.fromOffset(0, 75 + (i - 1) * 22))
+		local fieldRow = row(hitPage, UDim2.fromOffset(0, 127 + (i - 1) * 22))
 		local less = button(fieldRow, "-", UDim2.fromOffset(22, 20))
-		local value = label({
-			Size = UDim2.new(1, -52, 0, 20),
+		label({
+			Size = UDim2.new(0.5, -28, 0, 20),
 			Text = def[1],
 			TextXAlignment = Enum.TextXAlignment.Center,
 			Parent = fieldRow,
 		})
+		local box = new("TextBox", {
+			LayoutOrder = nextOrder(),
+			Size = UDim2.new(0.5, -28, 0, 20),
+			BorderSizePixel = 1,
+			ClearTextOnFocus = false,
+			FontFace = font(),
+			Text = "",
+			TextSize = 12,
+			Parent = fieldRow,
+		})
+		theme(box, { BackgroundColor3 = "MainColor", BorderColor3 = "OutlineColor", TextColor3 = "FontColor" })
 		local more = button(fieldRow, "+", UDim2.fromOffset(22, 20))
-		local field = { name = def[1], key = def[2], axis = def[3], value = value }
-		local function nudge(sign)
+		local field = { name = def[1], key = def[2], axis = def[3], value = box }
+
+		local function set(getValue)
 			local h = state.hitIndex and shownHits()[state.hitIndex]
 			if not h then
 				setStatus("Select or add a hitbox first.", true)
 				return
 			end
+
 			local v = table.clone(h[field.key])
-			local n = v[field.axis] + sign * hitStep()
-			n = math.floor(n / 0.01 + 0.5) * 0.01
-			if field.key == "size" then
-				n = math.clamp(n, 0.5, 60)
-			else
-				n = math.clamp(n, -60, 60)
+			local n = getValue(v[field.axis])
+			if not n or n ~= n then
+				state.hitsDirty = true
+				return
 			end
+
+			n = math.clamp(math.floor(n * 100 + 0.5) / 100, field.key == "size" and 0.5 or -60, 60)
 			v[field.axis] = n
 			if field.key == "size" and h.shape == "Ball" then
 				v = { n, n, n }
 			end
 			editHit({ [field.key] = v })
 		end
+
 		uiTrove:Connect(less.MouseButton1Click, function()
-			nudge(-1)
+			set(function(n)
+				return n - hitStep()
+			end)
 		end)
 		uiTrove:Connect(more.MouseButton1Click, function()
-			nudge(1)
+			set(function(n)
+				return n + hitStep()
+			end)
+		end)
+		uiTrove:Connect(box.FocusLost, function()
+			set(function()
+				return tonumber(box.Text)
+			end)
 		end)
 		table.insert(ui.hitFields, field)
 	end
 
-	ui.hitList = scrollList(hitPage, UDim2.fromOffset(0, 211), UDim2.new(1, 0, 1, -255))
+	ui.hitList = scrollList(hitPage, UDim2.fromOffset(0, 263), UDim2.new(1, 0, 1, -307))
 	ui.hitRows = {}
 
 	ui.hitInfo = label({
@@ -1892,10 +2269,10 @@ local function build()
 		if not pressed(input) then
 			return
 		end
-		local start = UserInputService:GetMouseLocation()
+		local start = mouse()
 		local startSize = outer.AbsoluteSize
-		follow("resize", function(mouse)
-			local d = mouse - start
+		follow(function(at)
+			local d = at - start
 			outer.Size = UDim2.fromOffset(
 				math.clamp(math.round(startSize.X + d.X), MIN_SIZE.X, MAX_SIZE.X),
 				math.clamp(math.round(startSize.Y + d.Y), MIN_SIZE.Y, MAX_SIZE.Y)
@@ -1928,6 +2305,47 @@ local function setCameraBlocked(blocked)
 	end
 end
 
+local function onEditKey(_, inputState, input)
+	if UserInputService:GetFocusedTextBox() then
+		return Enum.ContextActionResult.Pass
+	end
+	if inputState ~= Enum.UserInputState.Begin then
+		return Enum.ContextActionResult.Sink
+	end
+
+	if input.KeyCode == Enum.KeyCode.Left then
+		nudgeSelected(-NUDGE)
+	elseif input.KeyCode == Enum.KeyCode.Right then
+		nudgeSelected(NUDGE)
+	else
+		deleteSelected()
+	end
+
+	return Enum.ContextActionResult.Sink
+end
+
+local function setKeysBound(bound)
+	if bound == state.keysBound then
+		return
+	end
+
+	state.keysBound = bound
+	if bound then
+		ContextActionService:BindActionAtPriority(
+			EDIT_KEYS_ACTION,
+			onEditKey,
+			false,
+			Enum.ContextActionPriority.High.Value + 1,
+			Enum.KeyCode.Left,
+			Enum.KeyCode.Right,
+			Enum.KeyCode.Delete,
+			Enum.KeyCode.Backspace
+		)
+	else
+		ContextActionService:UnbindAction(EDIT_KEYS_ACTION)
+	end
+end
+
 local function mouseOverWindow()
 	local at = mouse()
 	return inside(ui.main, at) or (ui.menu ~= nil and inside(ui.menu, at))
@@ -1948,7 +2366,7 @@ local function updateHitboxes(position)
 				CanQuery = false,
 				CanTouch = false,
 				CastShadow = false,
-				Material = Enum.Material.Neon,
+				Material = Enum.Material.SmoothPlastic,
 				Color = HIT_COLOR,
 				Transparency = 1,
 				Parent = ui.world,
@@ -1959,8 +2377,9 @@ local function updateHitboxes(position)
 		local near = math.abs(position - h.t) < 0.12
 		local active = selected or near or (editing and state.showAllHits)
 		box.Color = selected and color("AccentColor") or (game and GAME_HIT_COLOR or HIT_COLOR)
-		box.Transparency = not active and 1 or (selected or near) and 0.55 or 0.85
+		box.Transparency = not active and 1 or (selected or near) and 0.6 or 0.85
 		if active then
+			h = drawn(i, h)
 			local ball = h.shape == "Ball"
 			local shape = ball and Enum.PartType.Ball or Enum.PartType.Block
 			if box.Shape ~= shape then
@@ -1973,10 +2392,17 @@ local function updateHitboxes(position)
 	for i = #hits + 1, #ui.boxes do
 		ui.boxes[i].Transparency = 1
 	end
+
+	local h = editing and state.hitIndex and hits[state.hitIndex]
+	ui.drawHit(view(), root and root.CFrame, h and drawn(state.hitIndex, h), state.hitMode, color("AccentColor"))
+	ui.hint.Text = h and "drag the box or a handle, right-drag rotates"
+		or (#hits > 0 and "drag rotates, scroll zooms, click a hitbox to edit" or "drag rotates, scroll zooms")
 end
 
 local function step()
-	setCameraBlocked(gui.Enabled and (state.orbiting or state.scrubbing or mouseOverWindow()))
+	local over = mouseOverWindow()
+	setCameraBlocked(gui.Enabled and (uiTrove:Get("pointer") ~= nil or over))
+	setKeysBound(gui.Enabled and over and selectedItem() ~= nil)
 
 	local now = os.clock()
 	if now - state.lastThemeCheck > 0.5 then
@@ -1986,6 +2412,9 @@ local function step()
 			state.themeKey = key
 			applyTheme()
 			updateMarkerControls()
+			for action, text in ui.addLabels do
+				text.TextColor3 = markerColor(action)
+			end
 			state.listDirty = true
 			state.markersDirty = true
 		end
@@ -2022,7 +2451,9 @@ local function step()
 	elseif track and length > 0 then
 		position = math.clamp(track.TimePosition, 0, length)
 	end
-	ui.progress.Size = UDim2.fromScale(length > 0 and position / length or 0, 1)
+	local progress = length > 0 and position / length or 0
+	ui.progress.Size = UDim2.fromScale(progress, 1)
+	ui.head.Position = UDim2.fromScale(progress, 0)
 	ui.time.Text = string.format("%.2fs / %.2fs", position, length)
 	updateHitboxes(position)
 end
@@ -2092,9 +2523,11 @@ function PreviewWindow.close()
 	state.entry = nil
 	state.markerIndex = nil
 	state.hitIndex = nil
-	state.scrubbing = false
-	state.orbiting = false
+	state.tickDrag = nil
+	state.draft = nil
 	setCameraBlocked(false)
+	setKeysBound(false)
+	uiTrove:Set("pointer", nil)
 	uiTrove:Set("render", nil)
 	stopTrack()
 	if state.rig then

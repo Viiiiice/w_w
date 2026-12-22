@@ -5,6 +5,8 @@ local Tracker = require("Features/AnimationLogger/Tracker")
 local Reactions = require("Features/AutoReact/Reactions")
 local HitboxView = require("Features/AutoReact/HitboxView")
 local GameMoves = require("Features/AutoReact/GameMoves")
+local Sources = require("Features/AutoReact/Sources")
+local Misses = require("Features/AutoReact/Misses")
 
 local Players = Services.Players
 local RunService = Services.RunService
@@ -20,6 +22,12 @@ local Engine = {
 		useLearned = true,
 		useSuggested = true,
 		useGameMoves = true,
+		sources = {
+			["Combat swings"] = true,
+			["Components"] = true,
+			["NPC attacks"] = true
+		},
+		explain = true,
 		learnAction = "Parry",
 		range = Config.AutoReact.Range,
 		lead = Config.AutoReact.Lead,
@@ -39,6 +47,8 @@ local Engine = {
 		keys = table.clone(Config.AutoReact.Keys),
 	},
 	Learned = Signal.new(),
+	Missed = Signal.new(),
+	lastMiss = nil,
 }
 
 local VK = {
@@ -85,6 +95,8 @@ local watchTrove
 local lastFire = {}
 local holding = false
 local holdUntil = 0
+local parrySeen = false
+local parryAt = 0
 
 local function keyCode(name)
 	local ok, code = pcall(function()
@@ -254,6 +266,7 @@ local HIT_BEFORE = 0.35
 local HIT_AFTER = 0.2
 local LEARN_FACING = 100
 local LEARN_AMBIGUOUS = 3
+local LUNGE = 20
 
 local function wasHit(model, start)
 	for _, at in ipairs(Tracker.damagedAt[model] or {}) do
@@ -292,19 +305,32 @@ end
 
 local function canFire(w, marker)
 	if wasHit(w.model, w.start) then
-		return false
+		return false, "stunned"
 	end
 
 	local hit = Engine.settings.useHitboxes and Reactions.hitNear(w.reaction, marker.t)
 	if hit then
-		return insideHitbox(w.model, hit)
+		return insideHitbox(w.model, hit), "outside"
 	end
 
-	return distanceTo(w.model) <= Engine.settings.range
+	return distanceTo(w.model) <= Engine.settings.range, "left"
 end
 
 local function fire(w, marker)
-	if canFire(w, marker) and Engine.send(marker.action) and marker.action == "Parry" then
+	local attempt = w.attempt
+	local ok, reason = canFire(w, marker)
+	if not ok then
+		attempt.reason = reason
+		attempt.distance = distanceTo(w.model)
+
+		return
+	end
+
+	local sent = Engine.send(marker.action)
+	attempt.reason = nil
+	attempt.action = marker.action
+	attempt.pressedAt = lastFire[marker.action]
+	if sent and marker.action == "Parry" then
 		Engine.hold(Engine.settings.holdTime)
 	end
 end
@@ -364,7 +390,7 @@ local function step()
 	end
 end
 
-local function watch(model, track, r, elapsed)
+local function watch(model, track, r, elapsed, attempt)
 	local markers = table.clone(r.markers)
 	local speed = elapsed and 1 or trackSpeed(track)
 	local now = os.clock()
@@ -372,6 +398,7 @@ local function watch(model, track, r, elapsed)
 		model = model,
 		track = track,
 		reaction = r,
+		attempt = attempt,
 		markers = markers,
 		elapsed = elapsed,
 		next = 1,
@@ -418,6 +445,7 @@ function Engine.reactionFor(id)
 	return {
 		name = fromGame.name,
 		game = true,
+		breaksParry = fromGame.breaksParry,
 		realTime = not ownMarkers,
 		learned = ownMarkers and r.learned,
 		agree = ownMarkers and r.agree,
@@ -427,55 +455,110 @@ function Engine.reactionFor(id)
 	}
 end
 
-local function onPlayed(model, track, rawId)
-	if model == LocalPlayer.Character then
+local function elapsedIn(track, r)
+	return r and r.realTime and track.TimePosition / trackSpeed(track) or nil
+end
+
+local function showHitbox(model, track, id, r, mine)
+	local shown = r and r.hits and #r.hits > 0 and r or GameMoves.reaction(id)
+	if not HitboxView.enabled or not shown or not shown.hits then
 		return
 	end
+
+	local elapsed = elapsedIn(track, shown)
+	HitboxView.follow(model, track, shown, Engine.settings.hitboxPadding, elapsed, mine)
+end
+
+local function whyNot(id, r, model, near)
+	local s = Engine.settings
+	if Reactions.isIgnored(id) then
+		return "ignored"
+	elseif not near then
+		return "far"
+	elseif wasHit(model, os.clock()) then
+		return "stunned"
+	elseif not Sources.allowed(id, s.sources) and not Reactions.byHand(id) then
+		return "group"
+	elseif not r or #r.markers == 0 then
+		return "none"
+	elseif r.learned and not s.useLearned then
+		return "learnedOff"
+	elseif not Reactions.confirmed(r) then
+		return "unsure"
+	elseif r.suggested and not s.useSuggested then
+		return "guessOff"
+	elseif s.facingOnly and not facingMe(model) then
+		return "facing"
+	end
+
+	return nil
+end
+
+local function onOwnPlayed(model, track, id)
+	if Sources.isParry(id) then
+		parrySeen = true
+		parryAt = os.clock()
+	end
+
+	if HitboxView.enabled and HitboxView.mine then
+		showHitbox(model, track, id, Engine.reactionFor(id), true)
+	end
+end
+
+local function onPlayed(model, track, rawId)
 	local s = Engine.settings
 	if not s.enabled and not s.learn and not HitboxView.enabled then
 		return
 	end
 	local id = Reactions.cleanId(rawId)
-	if not id or Reactions.isIgnored(id) then
+	if not id then
+		return
+	end
+	if model == LocalPlayer.Character then
+		onOwnPlayed(model, track, id)
+
 		return
 	end
 
+	local ignored = Reactions.isIgnored(id)
 	local r = Engine.reactionFor(id)
-	local elapsed = r and r.realTime and track.TimePosition / trackSpeed(track) or nil
 	local distance = distanceTo(model)
-	if HitboxView.enabled and r and r.hits and distance <= HitboxView.range then
-		HitboxView.follow(model, track, r, s.hitboxPadding, elapsed)
+	if not ignored and distance <= HitboxView.range then
+		showHitbox(model, track, id, r, false)
 	end
 
 	local reach = s.useHitboxes and Reactions.reach(r, s.hitboxPadding) or 0
-	if distance > math.max(s.range, reach) then
+	local limit = math.max(s.range, reach)
+	if distance > limit + LUNGE or not (s.enabled or s.learn) then
 		return
 	end
 
 	local now = os.clock()
-	if wasHit(model, now) then
-		return
+	local near = distance <= limit
+	local reason = whyNot(id, r, model, near)
+	local attempt = {
+		id = id,
+		model = model,
+		track = track,
+		start = now,
+		reason = reason,
+		learn = s.learn and near and not track.Looped and reason ~= "stunned" and reason ~= "group" and not ignored,
+		explain = s.enabled and s.explain and not track.Looped and (r ~= nil or Sources.isAttack(id)),
+		distance = distance,
+		range = limit,
+		group = Sources.groupOf(id),
+		agree = r and r.agree or 0,
+		breaksParry = r and r.breaksParry,
+		markerAt = r and r.markers[1] and r.markers[1].t
+	}
+	if attempt.learn or attempt.explain then
+		prune(now)
+		table.insert(pending, attempt)
 	end
 
-	if s.learn and not track.Looped then
-		prune(os.clock())
-		table.insert(pending, { id = id, model = model, track = track, start = os.clock() })
+	if s.enabled and not reason then
+		watch(model, track, r, elapsedIn(track, r), attempt)
 	end
-
-	if not s.enabled then
-		return
-	end
-	if not r or #r.markers == 0 or (r.learned and not (s.useLearned and Reactions.confirmed(r))) then
-		return
-	end
-	if r.suggested and not s.useSuggested then
-		return
-	end
-	if s.facingOnly and not facingMe(model) then
-		return
-	end
-
-	watch(model, track, r, elapsed)
 end
 
 local function playingAt(track)
@@ -492,20 +575,23 @@ local function playingAt(track)
 	return position
 end
 
-local function onDamaged()
-	local now = os.clock()
-	prune(now)
-	local candidates = {}
+local function attackers(now, anyFacing)
+	local found = {}
 	for _, p in ipairs(pending) do
-		if now - p.start > 0.05 and not wasHit(p.model, p.start) and not Reactions.isIgnored(p.id) then
+		if now - p.start > 0.05 and (p.reason == "stunned" or not wasHit(p.model, p.start)) then
 			local distance = distanceTo(p.model)
-			local position = distance <= Engine.settings.range + 6 and facingMe(p.model, LEARN_FACING) and playingAt(p.track)
+			local facing = anyFacing or facingMe(p.model, LEARN_FACING)
+			local position = distance <= math.max(Engine.settings.range, p.range) + 6 and facing and playingAt(p.track)
 			if position then
-				table.insert(candidates, { pending = p, distance = distance, position = position })
+				table.insert(found, { pending = p, distance = distance, position = position })
 			end
 		end
 	end
 
+	return found
+end
+
+local function closest(candidates)
 	local best
 	for _, c in ipairs(candidates) do
 		if
@@ -517,17 +603,47 @@ local function onDamaged()
 		end
 	end
 	if not best then
-		return
+		return nil
 	end
+
 	for _, c in ipairs(candidates) do
 		if c.pending.model ~= best.pending.model and c.distance - best.distance < LEARN_AMBIGUOUS then
-			return
+			return nil
 		end
 	end
 
-	table.remove(pending, table.find(pending, best.pending))
-	local r = Reactions.addSample(best.pending.id, best.position, Engine.settings.learnAction)
-	Engine.Learned:Fire(best.pending.id, r)
+	return best
+end
+
+local function onDamaged()
+	local now = os.clock()
+	prune(now)
+
+	local facing = attackers(now, false)
+	local best = closest(facing)
+	local canLearn = best ~= nil
+	if #facing == 0 and Engine.settings.explain then
+		best = closest(attackers(now, true))
+	end
+	if not best then
+		return
+	end
+
+	local p = best.pending
+	table.remove(pending, table.find(pending, p))
+	if p.learn and canLearn and p.reason ~= "stunned" and Engine.settings.learn then
+		local r = Reactions.addSample(p.id, best.position, Engine.settings.learnAction)
+		Engine.Learned:Fire(p.id, r)
+	end
+
+	if p.explain and Engine.settings.enabled and Engine.settings.explain then
+		Engine.lastMiss = p.id
+		Engine.Missed:Fire(p.id, Misses.explain(p, now, best.position, {
+			ping = Engine.ping(),
+			parrySeen = parrySeen,
+			parryAt = parryAt
+		}))
+	end
 end
 
 local function watchCharacter(charTrove, character)
@@ -542,7 +658,8 @@ local function watchCharacter(charTrove, character)
 
 	local last = humanoid.Health
 	charTrove:Connect(humanoid.HealthChanged, function(health)
-		if health < last - 0.01 and Engine.settings.learn then
+		local s = Engine.settings
+		if health < last - 0.01 and (s.learn or (s.enabled and s.explain)) then
 			onDamaged()
 		end
 		last = health
@@ -552,6 +669,7 @@ end
 function Engine.start(trove)
 	Reactions.load()
 	GameMoves.load()
+	Sources.load()
 
 	watchTrove = trove:Extend()
 	trove:Connect(Tracker.Played, onPlayed)
