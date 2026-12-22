@@ -171,6 +171,16 @@ local function buildConditions(Tab, settings)
 			settings.cancelOnFeint = value
 		end,
 	})
+
+	When:AddToggle({
+		Text = "Dodge when parry is on cooldown",
+		Description = "Dodges an attack that lands before you can parry again, unless you're holding block.",
+		Flag = "ReactDodgeCooldown",
+		Default = settings.dodgeOnCooldown,
+		Callback = function(value)
+			settings.dodgeOnCooldown = value
+		end,
+	})
 end
 
 local function buildTiming(Tab, settings, trove)

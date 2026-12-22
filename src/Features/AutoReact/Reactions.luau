@@ -523,6 +523,12 @@ function Reactions.dashHit(id)
 	changed(id)
 end
 
+function Reactions.dodgeFails(id)
+	local r = Reactions.get(id)
+
+	return r ~= nil and r.dashFailed == true
+end
+
 -- Damage from before a parried attack could have landed came from something else
 function Reactions.isStray(id, hit)
 	local r = Reactions.get(id)

@@ -1,4 +1,4 @@
--- w_w v2 build 2b59735, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 9af32ff, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,13 +23,10 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.8.14",
+		Version = "2.8.15",
 		Date = "2026-12-22",
 		Changes = {
-			"One odd parry no longer throws off an attack's timing, and ones already thrown off are repaired",
-			"Attacks that go through your parry twice are dashed instead, and go back to parry if that fails",
-			"If you're stunned and can't dash, it parries instead of taking the hit",
-			"One good parry is enough for it to keep reacting to an attack it's learning"
+			"Auto react dodges an attack that lands while your parry is on cooldown (toggle under When to react)"
 		}
 	}
 }
@@ -6000,6 +5997,7 @@ local Engine = {
 		pingScale = 0.5,
 		facingOnly = true,
 		cancelOnFeint = true,
+		dodgeOnCooldown = true,
 		useHitboxes = true,
 		hitboxPadding = Config.AutoReact.HitboxPadding,
 		facingAngle = 70,
@@ -6388,6 +6386,23 @@ local function unhold(w)
 	end
 end
 
+-- whether to dodge because parry won't be back before this attack lands
+local function dodgesInstead(w, marker, position, now)
+	local character = LocalPlayer.Character
+	local wait = Ready.cooldown(character, now)
+	if not Engine.settings.dodgeOnCooldown or not wait or Ready.noDash(character) then
+		return false
+	end
+	-- you're holding block yourself
+	local key = keyCode(Engine.settings.keys.Parry or "")
+	if key and UserInputService:IsKeyDown(key) then
+		return false
+	end
+
+	return wait > (marker.t - position) / w.speed - w.latest
+		and not Reactions.dodgeFails(w.attempt.id)
+end
+
 -- returns whether that marker is done with. While a press could still count in time, one that
 -- can't be made yet is tried again on the next frame
 local function fire(w, marker, position, now)
@@ -6405,6 +6420,9 @@ local function fire(w, marker, position, now)
 	if ok and action == "Parry" then
 		reason = Ready.busy(LocalPlayer.Character, now)
 		ok = not reason
+		if reason == "cooldown" and marker.action == "Parry" and dodgesInstead(w, marker, position, now) then
+			action, ok = "Dash", true
+		end
 	end
 	if not ok then
 		attempt.reason = reason
@@ -8568,6 +8586,12 @@ function Reactions.dashHit(id)
 	changed(id)
 end
 
+function Reactions.dodgeFails(id)
+	local r = Reactions.get(id)
+
+	return r ~= nil and r.dashFailed == true
+end
+
 -- Damage from before a parried attack could have landed came from something else
 function Reactions.isStray(id, hit)
 	local r = Reactions.get(id)
@@ -9463,6 +9487,16 @@ function Ready.noDash(character)
 	return stateIn(character, NO_DASH)
 end
 
+-- seconds until you can parry again after one that met nothing, or nil. While the last parry is
+-- still up it could yet stop something, so that doesn't count
+function Ready.cooldown(character, now)
+	if now >= readyAt or character:FindFirstChild("Parry") then
+		return nil
+	end
+
+	return readyAt - now
+end
+
 -- what is stopping a parry, or nil when nothing is
 function Ready.busy(character, now)
 	local state = stateIn(character, BUSY)
@@ -10014,6 +10048,16 @@ local function buildConditions(Tab, settings)
 		Default = settings.cancelOnFeint,
 		Callback = function(value)
 			settings.cancelOnFeint = value
+		end,
+	})
+
+	When:AddToggle({
+		Text = "Dodge when parry is on cooldown",
+		Description = "Dodges an attack that lands before you can parry again, unless you're holding block.",
+		Flag = "ReactDodgeCooldown",
+		Default = settings.dodgeOnCooldown,
+		Callback = function(value)
+			settings.dodgeOnCooldown = value
 		end,
 	})
 end
@@ -18538,7 +18582,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "2b59735"
+	Id = "9af32ff"
 }
 end
 

@@ -65,6 +65,16 @@ function Ready.noDash(character)
 	return stateIn(character, NO_DASH)
 end
 
+-- seconds until you can parry again after one that met nothing, or nil. While the last parry is
+-- still up it could yet stop something, so that doesn't count
+function Ready.cooldown(character, now)
+	if now >= readyAt or character:FindFirstChild("Parry") then
+		return nil
+	end
+
+	return readyAt - now
+end
+
 -- what is stopping a parry, or nil when nothing is
 function Ready.busy(character, now)
 	local state = stateIn(character, BUSY)

@@ -47,6 +47,7 @@ local Engine = {
 		pingScale = 0.5,
 		facingOnly = true,
 		cancelOnFeint = true,
+		dodgeOnCooldown = true,
 		useHitboxes = true,
 		hitboxPadding = Config.AutoReact.HitboxPadding,
 		facingAngle = 70,
@@ -435,6 +436,23 @@ local function unhold(w)
 	end
 end
 
+-- whether to dodge because parry won't be back before this attack lands
+local function dodgesInstead(w, marker, position, now)
+	local character = LocalPlayer.Character
+	local wait = Ready.cooldown(character, now)
+	if not Engine.settings.dodgeOnCooldown or not wait or Ready.noDash(character) then
+		return false
+	end
+	-- you're holding block yourself
+	local key = keyCode(Engine.settings.keys.Parry or "")
+	if key and UserInputService:IsKeyDown(key) then
+		return false
+	end
+
+	return wait > (marker.t - position) / w.speed - w.latest
+		and not Reactions.dodgeFails(w.attempt.id)
+end
+
 -- returns whether that marker is done with. While a press could still count in time, one that
 -- can't be made yet is tried again on the next frame
 local function fire(w, marker, position, now)
@@ -452,6 +470,9 @@ local function fire(w, marker, position, now)
 	if ok and action == "Parry" then
 		reason = Ready.busy(LocalPlayer.Character, now)
 		ok = not reason
+		if reason == "cooldown" and marker.action == "Parry" and dodgesInstead(w, marker, position, now) then
+			action, ok = "Dash", true
+		end
 	end
 	if not ok then
 		attempt.reason = reason
