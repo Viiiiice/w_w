@@ -120,6 +120,7 @@ local state = {
 	keysBound = false,
 	action = "Parry",
 	markerIndex = nil,
+	result = nil,
 	confirmClear = 0,
 	page = "Markers",
 	hitIndex = nil,
@@ -868,6 +869,55 @@ local function pauseAt(t)
 	applySpeed()
 end
 
+local function refreshResults()
+	local r = state.entry and Reactions.get(state.entry.id)
+	local history = r and r.history or {}
+	local shown = state.result and table.find(history, state.result) and state.result
+
+	for i = 1, #history do
+		local index = #history - i + 1
+		local e = history[index]
+		local row = listRow(ui.resultList, ui.resultRows, i, 20, function(row)
+			PreviewWindow.selectResult(row.index)
+		end)
+		row.index = index
+		row.button.LayoutOrder = i
+		row.button.Visible = true
+		local text = Reactions.resultText(e)
+		if e.kind == "hit" then
+			text = string.format('<font color="#%s">%s</font>', color("RiskColor"):ToHex(), text)
+		end
+		row.text.Text = text
+		setRowSelected(row, e == shown)
+	end
+	for i = #history + 1, #ui.resultRows do
+		ui.resultRows[i].button.Visible = false
+	end
+
+	if shown then
+		ui.resultInfo.Text = Reactions.resultDetail(shown, r)
+	elseif #history > 0 then
+		ui.resultInfo.Text = "Click one to see that moment."
+	elseif state.entry then
+		ui.resultInfo.Text = "Nothing yet. Parries, blocks and hits show up here."
+	else
+		ui.resultInfo.Text = "Pick an animation first."
+	end
+end
+
+function PreviewWindow.selectResult(index)
+	local r = state.entry and Reactions.get(state.entry.id)
+	local e = r and r.history and r.history[index]
+	if not e then
+		return
+	end
+	state.result = e
+	state.markersDirty = true
+	if e.t then
+		pauseAt(e.t)
+	end
+end
+
 function PreviewWindow.selectMarker(index)
 	local m = currentMarkers()[index]
 	if not m then
@@ -936,6 +986,9 @@ local function deleteMarker()
 end
 
 local function selectedItem()
+	if state.page == "Results" then
+		return nil
+	end
 	if state.page == "Hitboxes" then
 		return state.hitIndex and shownHits()[state.hitIndex]
 	end
@@ -1509,6 +1562,7 @@ local function pressTimeline(point)
 		if state.page == "Hitboxes" then
 			addHitAt(t)
 		else
+			ui.setPage("Markers")
 			addMarkerAt(t, state.action)
 		end
 		return
@@ -2027,7 +2081,8 @@ local function build()
 	end
 	local markers = page()
 	local hitPage = page()
-	ui.pages = { Markers = markers, Hitboxes = hitPage }
+	local results = page()
+	ui.pages = { Markers = markers, Hitboxes = hitPage, Results = results }
 
 	local tabRow = row(editor, UDim2.fromOffset(0, 0))
 	ui.tabLabels = {}
@@ -2042,9 +2097,9 @@ local function build()
 		state.hitsDirty = true
 	end
 	ui.setPage = setPage
-	for _, name in ipairs({ "Markers", "Hitboxes" }) do
+	for _, name in ipairs({ "Markers", "Hitboxes", "Results" }) do
 		local tab
-		tab, ui.tabLabels[name] = button(tabRow, name, UDim2.new(0.5, -2, 0, 20))
+		tab, ui.tabLabels[name] = button(tabRow, name, UDim2.new(1 / 3, -3, 0, 20))
 		uiTrove:Connect(tab.MouseButton1Click, function()
 			setPage(name)
 		end)
@@ -2130,6 +2185,20 @@ local function build()
 			end)
 		end
 	end)
+
+	ui.resultList = scrollList(results, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 1, -100))
+	ui.resultRows = {}
+	ui.resultInfo = label({
+		Size = UDim2.new(1, 0, 0, 94),
+		Position = UDim2.new(0, 0, 1, -96),
+		Text = "",
+		TextSize = 12,
+		TextWrapped = true,
+		TextTruncate = Enum.TextTruncate.None,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		ColorKey = "DisabledTextColor",
+		Parent = results,
+	})
 
 	local preset = button(hitPage, "Add from preset", UDim2.new(1, 0, 0, 20))
 	uiTrove:Connect(preset.MouseButton1Click, function()
@@ -2431,6 +2500,7 @@ local function step()
 	end
 	if state.markersDirty then
 		refreshMarkers()
+		refreshResults()
 	end
 	if state.hitsDirty then
 		refreshHits()
@@ -2495,6 +2565,7 @@ function PreviewWindow.show(entry)
 	if not state.entry or state.entry.id ~= entry.id then
 		state.markerIndex = nil
 		state.hitIndex = nil
+		state.result = nil
 	end
 	state.entry = entry
 	PreviewWindow.open()
@@ -2523,6 +2594,7 @@ function PreviewWindow.close()
 	state.entry = nil
 	state.markerIndex = nil
 	state.hitIndex = nil
+	state.result = nil
 	state.tickDrag = nil
 	state.draft = nil
 	setCameraBlocked(false)

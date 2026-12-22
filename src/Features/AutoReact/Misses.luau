@@ -66,10 +66,16 @@ local function explainPress(p, now, info)
 	return press .. ", which should be in time. It may have been on cooldown, or this attack can't be stopped that way."
 end
 
-function Misses.blocked(before, early)
+function Misses.blocked(before, early, info)
 	local press = string.format("You only blocked: parry was pressed %d ms before the hit", ms(before))
+	if before - info.ping <= ON_TIME then
+		return string.format("%s, too late for your %d ms ping. Raise Press early or move the marker earlier.", press, ms(info.ping))
+	end
 	if early then
 		return press .. ", too early. Move the marker later."
+	end
+	if info.parrySeen and info.parryAt < info.pressedAt - ACCEPTED then
+		return press .. ", but the game didn't start a parry. You may have been mid-attack, stunned or on cooldown."
 	end
 
 	return press .. ", which should be in time. Parry may have been on cooldown."

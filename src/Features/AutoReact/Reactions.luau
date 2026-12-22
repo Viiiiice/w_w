@@ -23,6 +23,21 @@ Reactions.cleanId = cleanId
 local MOVE_EARLIER = 0.02
 local MOVE_LATER = 0.08
 local STRAYS_TO_FORGET = 3
+local MAX_HISTORY = 8
+local OUTCOMES = { parried = "Parried", blocked = "Blocked", hit = "Hit" }
+local NOT_PRESSED = {
+	ignored = "set to Ignore",
+	far = "out of range",
+	left = "out of range",
+	outside = "outside its hitbox",
+	stunned = "they had just been hit",
+	group = "not ticked in React to",
+	none = "no marker",
+	unsure = "still learning",
+	learnedOff = "learned reactions off",
+	guessOff = "motion guesses off",
+	facing = "not facing you",
+}
 
 local function sortMarkers(r)
 	table.sort(r.markers, function(a, b)
@@ -63,7 +78,26 @@ local function relearn(r)
 	r.agree = agree
 end
 
+local function cleanHistory(list)
+	local kept = {}
+	for _, e in ipairs(type(list) == "table" and list or {}) do
+		if type(e) == "table" and OUTCOMES[e.kind] then
+			table.insert(kept, {
+				kind = e.kind,
+				t = tonumber(e.t),
+				ms = tonumber(e.ms),
+				dist = tonumber(e.dist),
+				ping = tonumber(e.ping),
+				why = NOT_PRESSED[e.why] and e.why or nil,
+			})
+		end
+	end
+
+	return #kept > 0 and kept or nil
+end
+
 local function migrate(r)
+	r.history = cleanHistory(r.history)
 	r.samples = r.samples or {}
 	for i, s in ipairs(r.samples) do
 		r.samples[i] = tonumber(s) or 0
@@ -396,6 +430,58 @@ function Reactions.noteStray(id)
 		r.landed, r.strays = nil, nil
 	end
 	changed(id)
+end
+
+-- what happened each time, kept so a bad timing can be traced afterwards
+function Reactions.record(id, entry)
+	id = cleanId(id)
+	if not id or Reactions.isIgnored(id) then
+		return
+	end
+	local r = ensure(id)
+	r.history = r.history or {}
+	table.insert(r.history, entry)
+	while #r.history > MAX_HISTORY do
+		table.remove(r.history, 1)
+	end
+	changed(id)
+end
+
+function Reactions.resultText(e)
+	local text = OUTCOMES[e.kind]
+	if e.t then
+		text ..= string.format(" at %.2fs", e.t)
+	end
+	if e.ms then
+		text ..= string.format(", %d ms", e.ms)
+	end
+	if e.dist then
+		text ..= string.format(", %d st", e.dist)
+	end
+
+	return text
+end
+
+function Reactions.resultDetail(e, r)
+	local parts = {}
+	if e.ms then
+		local ping = e.ping and string.format(" (ping %d ms)", e.ping) or ""
+		table.insert(parts, string.format("Parry pressed %d ms before%s.", e.ms, ping))
+	else
+		local why = NOT_PRESSED[e.why]
+		table.insert(parts, why and string.format("Nothing was pressed (%s).", why) or "Nothing was pressed.")
+	end
+	local marker = r and r.markers[1]
+	if e.t and marker then
+		table.insert(parts, string.format("Hit at %.2fs, marker at %.2fs.", e.t, marker.t))
+	elseif e.t then
+		table.insert(parts, string.format("Hit at %.2fs.", e.t))
+	end
+	if e.dist then
+		table.insert(parts, string.format("They started %d studs away.", e.dist))
+	end
+
+	return table.concat(parts, " ")
 end
 
 function Reactions.isMoved(r)

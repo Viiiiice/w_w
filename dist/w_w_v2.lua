@@ -1,4 +1,4 @@
--- w_w v2 build a00c35b, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 713ddd1, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,12 +23,11 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.8.2",
-		Date = "2026-12-21",
+		Version = "2.8.3",
+		Date = "2026-12-22",
 		Changes = {
-			"Auto react reads whether the game parried or only blocked. A block from pressing too early moves the marker later",
-			"Once an attack has been parried, damage that arrives before it could have landed no longer teaches an earlier marker",
-			"Auto parries from a move's own frames are left out of learning"
+			"New Results tab in the preview: every parry, block and hit with its hit time, your press timing, ping and distance. Click one to jump to that moment",
+			"The blocked notice now says when the press was too late for your ping, or when the game never started a parry"
 		}
 	}
 }
@@ -1085,6 +1084,7 @@ local state = {
 	keysBound = false,
 	action = "Parry",
 	markerIndex = nil,
+	result = nil,
 	confirmClear = 0,
 	page = "Markers",
 	hitIndex = nil,
@@ -1833,6 +1833,55 @@ local function pauseAt(t)
 	applySpeed()
 end
 
+local function refreshResults()
+	local r = state.entry and Reactions.get(state.entry.id)
+	local history = r and r.history or {}
+	local shown = state.result and table.find(history, state.result) and state.result
+
+	for i = 1, #history do
+		local index = #history - i + 1
+		local e = history[index]
+		local row = listRow(ui.resultList, ui.resultRows, i, 20, function(row)
+			PreviewWindow.selectResult(row.index)
+		end)
+		row.index = index
+		row.button.LayoutOrder = i
+		row.button.Visible = true
+		local text = Reactions.resultText(e)
+		if e.kind == "hit" then
+			text = string.format('<font color="#%s">%s</font>', color("RiskColor"):ToHex(), text)
+		end
+		row.text.Text = text
+		setRowSelected(row, e == shown)
+	end
+	for i = #history + 1, #ui.resultRows do
+		ui.resultRows[i].button.Visible = false
+	end
+
+	if shown then
+		ui.resultInfo.Text = Reactions.resultDetail(shown, r)
+	elseif #history > 0 then
+		ui.resultInfo.Text = "Click one to see that moment."
+	elseif state.entry then
+		ui.resultInfo.Text = "Nothing yet. Parries, blocks and hits show up here."
+	else
+		ui.resultInfo.Text = "Pick an animation first."
+	end
+end
+
+function PreviewWindow.selectResult(index)
+	local r = state.entry and Reactions.get(state.entry.id)
+	local e = r and r.history and r.history[index]
+	if not e then
+		return
+	end
+	state.result = e
+	state.markersDirty = true
+	if e.t then
+		pauseAt(e.t)
+	end
+end
+
 function PreviewWindow.selectMarker(index)
 	local m = currentMarkers()[index]
 	if not m then
@@ -1901,6 +1950,9 @@ local function deleteMarker()
 end
 
 local function selectedItem()
+	if state.page == "Results" then
+		return nil
+	end
 	if state.page == "Hitboxes" then
 		return state.hitIndex and shownHits()[state.hitIndex]
 	end
@@ -2474,6 +2526,7 @@ local function pressTimeline(point)
 		if state.page == "Hitboxes" then
 			addHitAt(t)
 		else
+			ui.setPage("Markers")
 			addMarkerAt(t, state.action)
 		end
 		return
@@ -2992,7 +3045,8 @@ local function build()
 	end
 	local markers = page()
 	local hitPage = page()
-	ui.pages = { Markers = markers, Hitboxes = hitPage }
+	local results = page()
+	ui.pages = { Markers = markers, Hitboxes = hitPage, Results = results }
 
 	local tabRow = row(editor, UDim2.fromOffset(0, 0))
 	ui.tabLabels = {}
@@ -3007,9 +3061,9 @@ local function build()
 		state.hitsDirty = true
 	end
 	ui.setPage = setPage
-	for _, name in ipairs({ "Markers", "Hitboxes" }) do
+	for _, name in ipairs({ "Markers", "Hitboxes", "Results" }) do
 		local tab
-		tab, ui.tabLabels[name] = button(tabRow, name, UDim2.new(0.5, -2, 0, 20))
+		tab, ui.tabLabels[name] = button(tabRow, name, UDim2.new(1 / 3, -3, 0, 20))
 		uiTrove:Connect(tab.MouseButton1Click, function()
 			setPage(name)
 		end)
@@ -3095,6 +3149,20 @@ local function build()
 			end)
 		end
 	end)
+
+	ui.resultList = scrollList(results, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 1, -100))
+	ui.resultRows = {}
+	ui.resultInfo = label({
+		Size = UDim2.new(1, 0, 0, 94),
+		Position = UDim2.new(0, 0, 1, -96),
+		Text = "",
+		TextSize = 12,
+		TextWrapped = true,
+		TextTruncate = Enum.TextTruncate.None,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		ColorKey = "DisabledTextColor",
+		Parent = results,
+	})
 
 	local preset = button(hitPage, "Add from preset", UDim2.new(1, 0, 0, 20))
 	uiTrove:Connect(preset.MouseButton1Click, function()
@@ -3396,6 +3464,7 @@ local function step()
 	end
 	if state.markersDirty then
 		refreshMarkers()
+		refreshResults()
 	end
 	if state.hitsDirty then
 		refreshHits()
@@ -3460,6 +3529,7 @@ function PreviewWindow.show(entry)
 	if not state.entry or state.entry.id ~= entry.id then
 		state.markerIndex = nil
 		state.hitIndex = nil
+		state.result = nil
 	end
 	state.entry = entry
 	PreviewWindow.open()
@@ -3488,6 +3558,7 @@ function PreviewWindow.close()
 	state.entry = nil
 	state.markerIndex = nil
 	state.hitIndex = nil
+	state.result = nil
 	state.tickDrag = nil
 	state.draft = nil
 	setCameraBlocked(false)
@@ -5935,6 +6006,7 @@ local function onPlayed(model, track, rawId)
 		fix = s.enabled and s.fixMarkers and near and not track.Looped and r ~= nil and #r.markers > 0 and not ignored,
 		explain = s.enabled and s.explain and not track.Looped and (r ~= nil or Sources.isAttack(id)),
 		distance = distance,
+		startDistance = distance,
 		range = limit,
 		group = Sources.groupOf(id),
 		agree = r and r.agree or 0,
@@ -6008,6 +6080,17 @@ local function closest(candidates)
 	return best
 end
 
+local function record(attempt, kind, position, waited)
+	Reactions.record(attempt.id, {
+		kind = kind,
+		t = position,
+		ms = waited and math.floor(waited * 1000 + 0.5) or nil,
+		dist = attempt.startDistance and attempt.startDistance < math.huge and math.floor(attempt.startDistance + 0.5) or nil,
+		ping = math.floor(Engine.ping() * 1000 + 0.5),
+		why = not waited and attempt.reason or nil,
+	})
+end
+
 local function onDamaged()
 	local now = os.clock()
 	prune(now)
@@ -6029,6 +6112,7 @@ local function onDamaged()
 
 	local p = best.pending
 	table.remove(pending, table.find(pending, p))
+	record(p, "hit", best.position, p.pressedAt and now - p.pressedAt)
 	local moved
 	local learn = p.learn and Engine.settings.learn
 	local fix = p.fix and Engine.settings.fixMarkers
@@ -6107,6 +6191,8 @@ function Engine.judged(kind)
 	local learns = press.single
 		and position ~= nil
 		and ((attempt.learn and s.learn) or (attempt.fix and s.fixMarkers))
+	local waited = now - press.at
+	record(attempt, kind, position, waited)
 
 	if kind == "parried" then
 		if learns then
@@ -6116,7 +6202,6 @@ function Engine.judged(kind)
 		return
 	end
 
-	local waited = now - press.at
 	local early = waited > press.early + BLOCK_LATE
 	local moved
 	if early and learns then
@@ -6130,7 +6215,12 @@ function Engine.judged(kind)
 		Engine.Fixed:Fire(attempt.id, moved)
 	elseif attempt.explain and s.explain then
 		Engine.lastMiss = attempt.id
-		Engine.Missed:Fire(attempt.id, Misses.blocked(waited, early), "Blocked ")
+		Engine.Missed:Fire(attempt.id, Misses.blocked(waited, early, {
+			ping = Engine.ping(),
+			parrySeen = parrySeen,
+			parryAt = parryAt,
+			pressedAt = press.at
+		}), "Blocked ")
 	end
 end
 
@@ -6682,10 +6772,16 @@ local function explainPress(p, now, info)
 	return press .. ", which should be in time. It may have been on cooldown, or this attack can't be stopped that way."
 end
 
-function Misses.blocked(before, early)
+function Misses.blocked(before, early, info)
 	local press = string.format("You only blocked: parry was pressed %d ms before the hit", ms(before))
+	if before - info.ping <= ON_TIME then
+		return string.format("%s, too late for your %d ms ping. Raise Press early or move the marker earlier.", press, ms(info.ping))
+	end
 	if early then
 		return press .. ", too early. Move the marker later."
+	end
+	if info.parrySeen and info.parryAt < info.pressedAt - ACCEPTED then
+		return press .. ", but the game didn't start a parry. You may have been mid-attack, stunned or on cooldown."
 	end
 
 	return press .. ", which should be in time. Parry may have been on cooldown."
@@ -7216,6 +7312,21 @@ Reactions.cleanId = cleanId
 local MOVE_EARLIER = 0.02
 local MOVE_LATER = 0.08
 local STRAYS_TO_FORGET = 3
+local MAX_HISTORY = 8
+local OUTCOMES = { parried = "Parried", blocked = "Blocked", hit = "Hit" }
+local NOT_PRESSED = {
+	ignored = "set to Ignore",
+	far = "out of range",
+	left = "out of range",
+	outside = "outside its hitbox",
+	stunned = "they had just been hit",
+	group = "not ticked in React to",
+	none = "no marker",
+	unsure = "still learning",
+	learnedOff = "learned reactions off",
+	guessOff = "motion guesses off",
+	facing = "not facing you",
+}
 
 local function sortMarkers(r)
 	table.sort(r.markers, function(a, b)
@@ -7256,7 +7367,26 @@ local function relearn(r)
 	r.agree = agree
 end
 
+local function cleanHistory(list)
+	local kept = {}
+	for _, e in ipairs(type(list) == "table" and list or {}) do
+		if type(e) == "table" and OUTCOMES[e.kind] then
+			table.insert(kept, {
+				kind = e.kind,
+				t = tonumber(e.t),
+				ms = tonumber(e.ms),
+				dist = tonumber(e.dist),
+				ping = tonumber(e.ping),
+				why = NOT_PRESSED[e.why] and e.why or nil,
+			})
+		end
+	end
+
+	return #kept > 0 and kept or nil
+end
+
 local function migrate(r)
+	r.history = cleanHistory(r.history)
 	r.samples = r.samples or {}
 	for i, s in ipairs(r.samples) do
 		r.samples[i] = tonumber(s) or 0
@@ -7589,6 +7719,58 @@ function Reactions.noteStray(id)
 		r.landed, r.strays = nil, nil
 	end
 	changed(id)
+end
+
+-- what happened each time, kept so a bad timing can be traced afterwards
+function Reactions.record(id, entry)
+	id = cleanId(id)
+	if not id or Reactions.isIgnored(id) then
+		return
+	end
+	local r = ensure(id)
+	r.history = r.history or {}
+	table.insert(r.history, entry)
+	while #r.history > MAX_HISTORY do
+		table.remove(r.history, 1)
+	end
+	changed(id)
+end
+
+function Reactions.resultText(e)
+	local text = OUTCOMES[e.kind]
+	if e.t then
+		text ..= string.format(" at %.2fs", e.t)
+	end
+	if e.ms then
+		text ..= string.format(", %d ms", e.ms)
+	end
+	if e.dist then
+		text ..= string.format(", %d st", e.dist)
+	end
+
+	return text
+end
+
+function Reactions.resultDetail(e, r)
+	local parts = {}
+	if e.ms then
+		local ping = e.ping and string.format(" (ping %d ms)", e.ping) or ""
+		table.insert(parts, string.format("Parry pressed %d ms before%s.", e.ms, ping))
+	else
+		local why = NOT_PRESSED[e.why]
+		table.insert(parts, why and string.format("Nothing was pressed (%s).", why) or "Nothing was pressed.")
+	end
+	local marker = r and r.markers[1]
+	if e.t and marker then
+		table.insert(parts, string.format("Hit at %.2fs, marker at %.2fs.", e.t, marker.t))
+	elseif e.t then
+		table.insert(parts, string.format("Hit at %.2fs.", e.t))
+	end
+	if e.dist then
+		table.insert(parts, string.format("They started %d studs away.", e.dist))
+	end
+
+	return table.concat(parts, " ")
 end
 
 function Reactions.isMoved(r)
@@ -17206,7 +17388,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "a00c35b"
+	Id = "713ddd1"
 }
 end
 

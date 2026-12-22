@@ -555,6 +555,7 @@ local function onPlayed(model, track, rawId)
 		fix = s.enabled and s.fixMarkers and near and not track.Looped and r ~= nil and #r.markers > 0 and not ignored,
 		explain = s.enabled and s.explain and not track.Looped and (r ~= nil or Sources.isAttack(id)),
 		distance = distance,
+		startDistance = distance,
 		range = limit,
 		group = Sources.groupOf(id),
 		agree = r and r.agree or 0,
@@ -628,6 +629,17 @@ local function closest(candidates)
 	return best
 end
 
+local function record(attempt, kind, position, waited)
+	Reactions.record(attempt.id, {
+		kind = kind,
+		t = position,
+		ms = waited and math.floor(waited * 1000 + 0.5) or nil,
+		dist = attempt.startDistance and attempt.startDistance < math.huge and math.floor(attempt.startDistance + 0.5) or nil,
+		ping = math.floor(Engine.ping() * 1000 + 0.5),
+		why = not waited and attempt.reason or nil,
+	})
+end
+
 local function onDamaged()
 	local now = os.clock()
 	prune(now)
@@ -649,6 +661,7 @@ local function onDamaged()
 
 	local p = best.pending
 	table.remove(pending, table.find(pending, p))
+	record(p, "hit", best.position, p.pressedAt and now - p.pressedAt)
 	local moved
 	local learn = p.learn and Engine.settings.learn
 	local fix = p.fix and Engine.settings.fixMarkers
@@ -727,6 +740,8 @@ function Engine.judged(kind)
 	local learns = press.single
 		and position ~= nil
 		and ((attempt.learn and s.learn) or (attempt.fix and s.fixMarkers))
+	local waited = now - press.at
+	record(attempt, kind, position, waited)
 
 	if kind == "parried" then
 		if learns then
@@ -736,7 +751,6 @@ function Engine.judged(kind)
 		return
 	end
 
-	local waited = now - press.at
 	local early = waited > press.early + BLOCK_LATE
 	local moved
 	if early and learns then
@@ -750,7 +764,12 @@ function Engine.judged(kind)
 		Engine.Fixed:Fire(attempt.id, moved)
 	elseif attempt.explain and s.explain then
 		Engine.lastMiss = attempt.id
-		Engine.Missed:Fire(attempt.id, Misses.blocked(waited, early), "Blocked ")
+		Engine.Missed:Fire(attempt.id, Misses.blocked(waited, early, {
+			ping = Engine.ping(),
+			parrySeen = parrySeen,
+			parryAt = parryAt,
+			pressedAt = press.at
+		}), "Blocked ")
 	end
 end
 
