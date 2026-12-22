@@ -8,13 +8,56 @@ local Visuals = {
 	Icon = "eye",
 }
 
+-- One per ESP group: keeps the pickers that follow a default showing that default.
+local syncers = {}
+
 local function refresh()
+	for _, sync in syncers do
+		sync()
+	end
+
 	Esp.refresh()
 	Draw.refresh()
 	Preview.update()
 end
 
+-- Config files store colors as hex, so compare with that much slack.
+local function close(a, b)
+	return math.abs(a.R - b.R) < 0.004 and math.abs(a.G - b.G) < 0.004 and math.abs(a.B - b.B) < 0.004
+end
+
 local function groupBox(Tab, side, title, prefix, colorFlag, opts, extra)
+	local pickers = {}
+
+	local function sync()
+		for key, picker in pickers do
+			local base = Esp.baseColor(opts, key)
+			local custom = opts.colors[key]
+			if custom and close(custom, base) then
+				opts.colors[key] = nil
+				custom = nil
+			end
+			if not custom then
+				picker:Set(base, true)
+			end
+		end
+	end
+
+	table.insert(syncers, sync)
+
+	-- Gives an option's toggle its own color swatch.
+	local function withColor(toggle, key, flag)
+		toggle:AddColorPicker({
+			Flag = flag .. "Color",
+			Default = Esp.baseColor(opts, key),
+			Callback = function(color)
+				opts.colors[key] = not close(color, Esp.baseColor(opts, key)) and color or nil
+				refresh()
+			end,
+		})
+		pickers[key] = toggle.Addons[#toggle.Addons]
+	end
+
 	local Box = Tab:AddGroupbox({
 		Name = title,
 		Side = side
@@ -53,7 +96,7 @@ local function groupBox(Tab, side, title, prefix, colorFlag, opts, extra)
 		{ "Limb health", "Limbs", "limbs" },
 		{ "Outline", "Chams", "chams" },
 	} do
-		Box:AddToggle({
+		withColor(Box:AddToggle({
 			Text = def[1],
 			Flag = prefix .. def[2],
 			Default = opts[def[3]],
@@ -61,7 +104,7 @@ local function groupBox(Tab, side, title, prefix, colorFlag, opts, extra)
 				opts[def[3]] = value
 				refresh()
 			end,
-		})
+		}), def[3], prefix .. def[2])
 	end
 
 	if not Draw.available then
@@ -75,7 +118,7 @@ local function groupBox(Tab, side, title, prefix, colorFlag, opts, extra)
 
 	Box:AddDivider()
 
-	Box:AddToggle({
+	withColor(Box:AddToggle({
 		Text = "Boxes",
 		Flag = prefix .. "Boxes",
 		Default = opts.boxes,
@@ -83,7 +126,7 @@ local function groupBox(Tab, side, title, prefix, colorFlag, opts, extra)
 			opts.boxes = value
 			refresh()
 		end,
-	})
+	}), "boxes", prefix .. "Boxes")
 
 	Box:AddDropdown({
 		Text = "Box style",
@@ -96,7 +139,7 @@ local function groupBox(Tab, side, title, prefix, colorFlag, opts, extra)
 		end,
 	})
 
-	Box:AddToggle({
+	withColor(Box:AddToggle({
 		Text = "Box fill",
 		Flag = prefix .. "BoxFill",
 		Default = opts.boxFill,
@@ -104,9 +147,9 @@ local function groupBox(Tab, side, title, prefix, colorFlag, opts, extra)
 			opts.boxFill = value
 			refresh()
 		end,
-	})
+	}), "boxFill", prefix .. "BoxFill")
 
-	Box:AddToggle({
+	withColor(Box:AddToggle({
 		Text = "Health bar on box",
 		Flag = prefix .. "BoxHealth",
 		Default = opts.boxHealth,
@@ -114,9 +157,9 @@ local function groupBox(Tab, side, title, prefix, colorFlag, opts, extra)
 			opts.boxHealth = value
 			refresh()
 		end,
-	})
+	}), "boxHealth", prefix .. "BoxHealth")
 
-	Box:AddToggle({
+	withColor(Box:AddToggle({
 		Text = "Tracers",
 		Flag = prefix .. "Tracers",
 		Default = opts.tracers,
@@ -124,7 +167,7 @@ local function groupBox(Tab, side, title, prefix, colorFlag, opts, extra)
 			opts.tracers = value
 			refresh()
 		end,
-	})
+	}), "tracers", prefix .. "Tracers")
 
 	return Box
 end
@@ -214,6 +257,17 @@ function Visuals.build(Tab, ctx)
 		Default = colors.posture,
 		Callback = function(color)
 			colors.posture = color
+			refresh()
+		end,
+	})
+
+	Main:AddLabel({
+		Text = "Low health color"
+	}):AddColorPicker({
+		Flag = "VisualsLowHealthColor",
+		Default = colors.low,
+		Callback = function(color)
+			colors.low = color
 			refresh()
 		end,
 	})

@@ -111,9 +111,9 @@ local function corners(position, size, color, thickness)
 	corner(x + w, y + h, -1, -1, length, color, thickness)
 end
 
-local function box(opts, position, size, color)
+local function box(opts, position, size, color, fillColor)
 	if opts.boxFill then
-		Immediate.FilledRectangle(position, size, color, FILL_OPACITY, 0)
+		Immediate.FilledRectangle(position, size, fillColor, FILL_OPACITY, 0)
 	end
 
 	if opts.boxStyle == "Corners" then
@@ -125,13 +125,13 @@ local function box(opts, position, size, color)
 	end
 end
 
-local function healthBar(humanoid, position, size)
+local function healthBar(humanoid, position, size, high)
 	local fraction = humanoid.MaxHealth > 0 and math.clamp(humanoid.Health / humanoid.MaxHealth, 0, 1) or 0
 	local filled = math.round(size.Y * fraction)
 
 	Immediate.FilledRectangle(Vector2.new(position.X - BAR_GAP, position.Y - 1), Vector2.new(4, size.Y + 2), OUTLINE, 1, 0)
 	if filled > 0 then
-		Immediate.FilledRectangle(Vector2.new(position.X - BAR_GAP + 1, position.Y + size.Y - filled), Vector2.new(2, filled), Esp.healthColor(fraction), 1, 0)
+		Immediate.FilledRectangle(Vector2.new(position.X - BAR_GAP + 1, position.Y + size.Y - filled), Vector2.new(2, filled), Esp.healthColor(fraction, high), 1, 0)
 	end
 end
 
@@ -164,16 +164,16 @@ local function drawEntry(entry, camera, origin, low, high)
 	local width = math.max(math.round(height * WIDTH_RATIO), 3)
 	local position = Vector2.new(math.round((top.X + bottom.X) / 2 - width / 2), math.round(top.Y))
 	local size = Vector2.new(width, height)
-	local color = entry.color
+	local colors = entry.colors
 
 	if opts.tracers then
-		line(origin, Vector2.new(position.X + width / 2, position.Y + height), color, low, high)
+		line(origin, Vector2.new(position.X + width / 2, position.Y + height), colors.tracers, low, high)
 	end
 
 	if opts.boxes and not (low and overlaps(position, size, low, high)) then
-		box(opts, position, size, color)
+		box(opts, position, size, colors.boxes, colors.boxFill)
 		if opts.boxHealth then
-			healthBar(humanoid, position, size)
+			healthBar(humanoid, position, size, colors.boxHealth)
 		end
 	end
 end

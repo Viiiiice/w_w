@@ -115,7 +115,9 @@ function Preview.build(Box, trove)
 
 		local opts = which == "NPCs" and settings.npcs or settings.players
 		local sample = SAMPLES[which]
-		local color = opts.color
+		local function pick(key)
+			return Esp.colorOf(opts, key)
+		end
 		local shown = settings.enabled and opts.enabled
 		local centerX = math.round(width / 2)
 
@@ -141,11 +143,12 @@ function Preview.build(Box, trove)
 		end
 
 		if opts.chams then
-			local tint = BODY:Lerp(color, 1 - settings.fill)
+			local chams = pick("chams")
+			local tint = BODY:Lerp(chams, 1 - settings.fill)
 			for _, frame in parts do
 				frame.BackgroundColor3 = tint
 				table.insert(strokes, create("UIStroke", {
-					Color = color,
+					Color = chams,
 					Thickness = 1,
 					Parent = frame
 				}))
@@ -164,13 +167,13 @@ function Preview.build(Box, trove)
 			elseif settings.tracerFrom == "Mouse" then
 				origin = Vector2.new(width * 0.2, HEIGHT * 0.85)
 			end
-			local tracer = rect(overlay, 0, 0, 1, 1, color)
+			local tracer = rect(overlay, 0, 0, 1, 1, pick("tracers"))
 			placeLine(tracer, origin, Vector2.new(centerX, boxY + boxHeight))
 		end
 
 		if opts.boxes then
 			if opts.boxFill then
-				rect(overlay, boxX, boxY, boxWidth, boxHeight, color, 0.85)
+				rect(overlay, boxX, boxY, boxWidth, boxHeight, pick("boxFill"), 0.85)
 			end
 
 			local length = if opts.boxStyle == "Corners" then math.round(math.min(boxWidth, boxHeight) * 0.25) else nil
@@ -191,35 +194,35 @@ function Preview.build(Box, trove)
 				rect(overlay, l[1] - 1, l[2] - 1, l[3] + 2, l[4] + 2, OUTLINE)
 			end
 			for _, l in lines do
-				rect(overlay, l[1], l[2], l[3], l[4], color)
+				rect(overlay, l[1], l[2], l[3], l[4], pick("boxes"))
 			end
 
 			if opts.boxHealth then
 				local filled = math.round(boxHeight * HEALTH)
 				rect(overlay, boxX - 6, boxY - 1, 4, boxHeight + 2, OUTLINE)
-				rect(overlay, boxX - 5, boxY + boxHeight - filled, 2, filled, Esp.healthColor(HEALTH))
+				rect(overlay, boxX - 5, boxY + boxHeight - filled, 2, filled, Esp.healthColor(HEALTH, pick("boxHealth")))
 			end
 		end
 
 		local stack = {}
 		if opts.names then
-			table.insert(stack, { kind = "text", text = sample.name, color = color })
+			table.insert(stack, { kind = "text", text = sample.name, color = pick("names") })
 		end
 		local info = {}
 		if opts.distance then
-			table.insert(info, string.match(sample.info, "^(%S+)"))
+			table.insert(info, string.format('<font color="#%s">%s</font>', pick("distance"):ToHex(), string.match(sample.info, "^(%S+)")))
 		end
 		if opts.weapon then
-			table.insert(info, string.match(sample.info, "(%S+)$"))
+			table.insert(info, string.format('<font color="#%s">%s</font>', pick("weapon"):ToHex(), string.match(sample.info, "(%S+)$")))
 		end
 		if #info > 0 then
-			table.insert(stack, { kind = "text", text = table.concat(info, "  "), color = Color3.new(1, 1, 1) })
+			table.insert(stack, { kind = "text", text = table.concat(info, "  "), color = Color3.new(1, 1, 1), rich = true })
 		end
 		if opts.health then
-			table.insert(stack, { kind = "bar", height = 3, fraction = HEALTH, color = Esp.healthColor(HEALTH) })
+			table.insert(stack, { kind = "bar", height = 3, fraction = HEALTH, color = Esp.healthColor(HEALTH, pick("health")) })
 		end
 		if opts.posture then
-			table.insert(stack, { kind = "bar", height = 2, fraction = POSTURE, color = settings.colors.posture })
+			table.insert(stack, { kind = "bar", height = 2, fraction = POSTURE, color = pick("posture") })
 		end
 		if opts.limbs then
 			table.insert(stack, { kind = "limbs" })
@@ -236,7 +239,7 @@ function Preview.build(Box, trove)
 				y -= 9
 				for i, fraction in LIMB_SAMPLE do
 					local back = rect(overlay, centerX - 35 + (i - 1) % 2 * 36, y + (i - 1) // 2 * 5, 34, 4, BAR_BACK, 0.25)
-					rect(back, 1, 1, math.round(32 * fraction), 2, Esp.healthColor(fraction))
+					rect(back, 1, 1, math.round(32 * fraction), 2, Esp.healthColor(fraction, pick("limbs")))
 				end
 			else
 				local size = settings.textSize
@@ -248,6 +251,7 @@ function Preview.build(Box, trove)
 					FontFace = Sense.Theme.Font,
 					TextSize = size,
 					TextColor3 = item.color,
+					RichText = item.rich == true,
 					TextStrokeTransparency = 0.4,
 					Text = item.text,
 					Parent = overlay

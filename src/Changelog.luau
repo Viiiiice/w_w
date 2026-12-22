@@ -1,10 +1,11 @@
 return {
 	{
-		Version = "2.6.2",
+		Version = "2.7.0",
 		Date = "2026-12-21",
 		Changes = {
-			"Fix: picking a player in the Players tab now shows their info and the Ally toggle and buttons work",
-			"The ESP recolors or hides a player the moment you add or remove them as an ally"
+			"Every ESP option has its own color swatch: names, distance, weapon, health, posture, limbs, outline, boxes, box fill, box health and tracers",
+			"New low health color for the health bars",
+			"A swatch you haven't changed follows the group, health or posture color. Ally and demon colors still apply to names, outlines, boxes and tracers"
 		}
 	}
 }

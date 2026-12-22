@@ -12,6 +12,11 @@ local LocalPlayer = Players.LocalPlayer
 
 local UPDATE_INTERVAL = 0.2
 local LOW_HEALTH = Color3.fromRGB(230, 60, 60)
+local WHITE = Color3.new(1, 1, 1)
+-- Every ESP part that can have its own color. Identity parts follow the group color (and the
+-- ally / demon colors); the rest follow the health, posture or text defaults.
+local KEYS = { "names", "distance", "weapon", "health", "posture", "limbs", "chams", "boxes", "boxFill", "boxHealth", "tracers" }
+local IDENTITY = { names = true, chams = true, boxes = true, boxFill = true, tracers = true }
 local BAR_BACK = Color3.fromRGB(15, 15, 15)
 local LIMB_VALUE = "LIMB_HEALTH"
 local LIMB_WIDTH = 34
@@ -38,7 +43,9 @@ local function group(enabled, color)
 		boxStyle = "Full",
 		boxFill = false,
 		boxHealth = true,
-		tracers = false
+		tracers = false,
+		-- Per-part color overrides, by key in KEYS. Missing means follow the default.
+		colors = {}
 	}
 end
 
@@ -60,7 +67,8 @@ local Esp = {
 		colors = {
 			demon = Color3.fromRGB(235, 70, 70),
 			health = Color3.fromRGB(90, 220, 110),
-			posture = Color3.fromRGB(240, 190, 60)
+			posture = Color3.fromRGB(240, 190, 60),
+			low = LOW_HEALTH
 		}
 	},
 	entries = entries,
@@ -99,7 +107,25 @@ local function isDemon(model, player)
 	return race == "Demon" or (player == nil and model:GetAttribute("Team") == "Demon")
 end
 
-local function colorFor(entry)
+-- What a part uses when it has no color of its own.
+function Esp.baseColor(opts, key)
+	if IDENTITY[key] then
+		return opts.color
+	elseif key == "distance" or key == "weapon" then
+		return WHITE
+	elseif key == "posture" then
+		return settings.colors.posture
+	end
+
+	return settings.colors.health
+end
+
+function Esp.colorOf(opts, key)
+	return opts.colors[key] or Esp.baseColor(opts, key)
+end
+
+-- Ally and demon colors win over the group color for the identity parts.
+local function overrideFor(entry)
 	if entry.player and Allies.settings.color and Allies.isAlly(entry.player) then
 		return Allies.settings.allyColor
 	end
@@ -107,11 +133,20 @@ local function colorFor(entry)
 		return settings.colors.demon
 	end
 
-	return entry.opts.color
+	return nil
 end
 
-function Esp.healthColor(fraction)
-	return LOW_HEALTH:Lerp(settings.colors.health, math.clamp(fraction, 0, 1))
+local function recolor(entry)
+	local override = overrideFor(entry)
+	local colors = entry.colors
+	for _, key in KEYS do
+		colors[key] = IDENTITY[key] and override or Esp.colorOf(entry.opts, key)
+	end
+	entry.color = colors.names
+end
+
+function Esp.healthColor(fraction, high)
+	return settings.colors.low:Lerp(high or settings.colors.health, math.clamp(fraction, 0, 1))
 end
 
 local function nameFor(model, player)
@@ -299,7 +334,7 @@ end
 
 local function updateHealth(entry)
 	local h = entry.humanoid
-	setFill(entry.healthFill, h.MaxHealth > 0 and h.Health / h.MaxHealth or 0, settings.colors.health, LOW_HEALTH)
+	setFill(entry.healthFill, h.MaxHealth > 0 and h.Health / h.MaxHealth or 0, entry.colors.health, settings.colors.low)
 end
 
 local function updatePosture(entry)
@@ -311,7 +346,7 @@ local function updatePosture(entry)
 
 	entry.postureBar.Visible = entry.opts.posture
 	local max = p:IsA("DoubleConstrainedValue") and p.MaxValue or 100
-	setFill(entry.postureFill, max > 0 and p.Value / max or 0, settings.colors.posture)
+	setFill(entry.postureFill, max > 0 and p.Value / max or 0, entry.colors.posture)
 end
 
 local function limbFraction(model, name)
@@ -334,23 +369,31 @@ local function updateLimbs(entry)
 		fraction = fraction or 0
 		if fractions[i] ~= fraction then
 			fractions[i] = fraction
-			setFill(entry.limbFills[i], fraction, settings.colors.health, LOW_HEALTH)
+			setFill(entry.limbFills[i], fraction, entry.colors.limbs, settings.colors.low)
 		end
 	end
 
 	entry.limbGrid.Visible = entry.opts.limbs and entry.hasLimbs
 end
 
+local function tint(color, text)
+	return string.format('<font color="#%s">%s</font>', color:ToHex(), text)
+end
+
+local function escape(text)
+	return (text:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
+end
+
 local function updateInfo(entry)
 	local opts = entry.opts
 	local parts = {}
 	if opts.distance and entry.distance < math.huge then
-		table.insert(parts, string.format("%dm", entry.distance))
+		table.insert(parts, tint(entry.colors.distance, string.format("%dm", entry.distance)))
 	end
 	if opts.weapon then
 		local weapon = weaponFor(entry.model)
 		if weapon then
-			table.insert(parts, weapon)
+			table.insert(parts, tint(entry.colors.weapon, escape(weapon)))
 		end
 	end
 
@@ -363,10 +406,10 @@ end
 
 local function style(entry)
 	local opts = entry.opts
-	local color = colorFor(entry)
-	entry.color = color
+	recolor(entry)
+	local colors = entry.colors
 	entry.name.Text = nameFor(entry.model, entry.player)
-	entry.name.TextColor3 = color
+	entry.name.TextColor3 = colors.names
 	entry.name.Visible = opts.names
 	entry.healthBar.Visible = opts.health
 	entry.gui.MaxDistance = settings.range
@@ -377,8 +420,8 @@ local function style(entry)
 	end
 
 	if entry.highlight then
-		entry.highlight.FillColor = color
-		entry.highlight.OutlineColor = color
+		entry.highlight.FillColor = colors.chams
+		entry.highlight.OutlineColor = colors.chams
 		entry.highlight.FillTransparency = settings.fill
 	end
 
@@ -459,12 +502,15 @@ local function addEntry(model)
 		gui = gui,
 		trove = entryTrove,
 		distance = math.huge,
+		colors = {},
 		postureValue = model:FindFirstChild("Posture"),
 		limbFractions = {},
 		hasLimbs = false,
 		name = text(gui, 1),
 		info = text(gui, 2)
 	}
+	entry.info.RichText = true
+	recolor(entry)
 	entry.healthBar, entry.healthFill = bar(gui, 3, 3)
 	entry.postureBar, entry.postureFill = bar(gui, 4, 2)
 	entry.limbGrid, entry.limbFills = limbGrid(gui, 5)
@@ -499,7 +545,7 @@ end
 
 local function highlightFor(entry)
 	if not entry.highlight then
-		local color = colorFor(entry)
+		local color = entry.colors.chams
 		entry.highlight = entry.trove:Add(create("Highlight", {
 			Name = "w_wOutline",
 			Adornee = entry.model,

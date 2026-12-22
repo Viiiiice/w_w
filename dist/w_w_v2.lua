@@ -1,4 +1,4 @@
--- w_w v2 build 4818e23, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 95e6a22, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,11 +23,12 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.6.2",
+		Version = "2.7.0",
 		Date = "2026-12-21",
 		Changes = {
-			"Fix: picking a player in the Players tab now shows their info and the Ally toggle and buttons work",
-			"The ESP recolors or hides a player the moment you add or remove them as an ally"
+			"Every ESP option has its own color swatch: names, distance, weapon, health, posture, limbs, outline, boxes, box fill, box health and tracers",
+			"New low health color for the health bars",
+			"A swatch you haven't changed follows the group, health or posture color. Ally and demon colors still apply to names, outlines, boxes and tracers"
 		}
 	}
 }
@@ -9410,9 +9411,9 @@ local function corners(position, size, color, thickness)
 	corner(x + w, y + h, -1, -1, length, color, thickness)
 end
 
-local function box(opts, position, size, color)
+local function box(opts, position, size, color, fillColor)
 	if opts.boxFill then
-		Immediate.FilledRectangle(position, size, color, FILL_OPACITY, 0)
+		Immediate.FilledRectangle(position, size, fillColor, FILL_OPACITY, 0)
 	end
 
 	if opts.boxStyle == "Corners" then
@@ -9424,13 +9425,13 @@ local function box(opts, position, size, color)
 	end
 end
 
-local function healthBar(humanoid, position, size)
+local function healthBar(humanoid, position, size, high)
 	local fraction = humanoid.MaxHealth > 0 and math.clamp(humanoid.Health / humanoid.MaxHealth, 0, 1) or 0
 	local filled = math.round(size.Y * fraction)
 
 	Immediate.FilledRectangle(Vector2.new(position.X - BAR_GAP, position.Y - 1), Vector2.new(4, size.Y + 2), OUTLINE, 1, 0)
 	if filled > 0 then
-		Immediate.FilledRectangle(Vector2.new(position.X - BAR_GAP + 1, position.Y + size.Y - filled), Vector2.new(2, filled), Esp.healthColor(fraction), 1, 0)
+		Immediate.FilledRectangle(Vector2.new(position.X - BAR_GAP + 1, position.Y + size.Y - filled), Vector2.new(2, filled), Esp.healthColor(fraction, high), 1, 0)
 	end
 end
 
@@ -9463,16 +9464,16 @@ local function drawEntry(entry, camera, origin, low, high)
 	local width = math.max(math.round(height * WIDTH_RATIO), 3)
 	local position = Vector2.new(math.round((top.X + bottom.X) / 2 - width / 2), math.round(top.Y))
 	local size = Vector2.new(width, height)
-	local color = entry.color
+	local colors = entry.colors
 
 	if opts.tracers then
-		line(origin, Vector2.new(position.X + width / 2, position.Y + height), color, low, high)
+		line(origin, Vector2.new(position.X + width / 2, position.Y + height), colors.tracers, low, high)
 	end
 
 	if opts.boxes and not (low and overlaps(position, size, low, high)) then
-		box(opts, position, size, color)
+		box(opts, position, size, colors.boxes, colors.boxFill)
 		if opts.boxHealth then
-			healthBar(humanoid, position, size)
+			healthBar(humanoid, position, size, colors.boxHealth)
 		end
 	end
 end
@@ -9536,6 +9537,11 @@ local LocalPlayer = Players.LocalPlayer
 
 local UPDATE_INTERVAL = 0.2
 local LOW_HEALTH = Color3.fromRGB(230, 60, 60)
+local WHITE = Color3.new(1, 1, 1)
+-- Every ESP part that can have its own color. Identity parts follow the group color (and the
+-- ally / demon colors); the rest follow the health, posture or text defaults.
+local KEYS = { "names", "distance", "weapon", "health", "posture", "limbs", "chams", "boxes", "boxFill", "boxHealth", "tracers" }
+local IDENTITY = { names = true, chams = true, boxes = true, boxFill = true, tracers = true }
 local BAR_BACK = Color3.fromRGB(15, 15, 15)
 local LIMB_VALUE = "LIMB_HEALTH"
 local LIMB_WIDTH = 34
@@ -9562,7 +9568,9 @@ local function group(enabled, color)
 		boxStyle = "Full",
 		boxFill = false,
 		boxHealth = true,
-		tracers = false
+		tracers = false,
+		-- Per-part color overrides, by key in KEYS. Missing means follow the default.
+		colors = {}
 	}
 end
 
@@ -9584,7 +9592,8 @@ local Esp = {
 		colors = {
 			demon = Color3.fromRGB(235, 70, 70),
 			health = Color3.fromRGB(90, 220, 110),
-			posture = Color3.fromRGB(240, 190, 60)
+			posture = Color3.fromRGB(240, 190, 60),
+			low = LOW_HEALTH
 		}
 	},
 	entries = entries,
@@ -9623,7 +9632,25 @@ local function isDemon(model, player)
 	return race == "Demon" or (player == nil and model:GetAttribute("Team") == "Demon")
 end
 
-local function colorFor(entry)
+-- What a part uses when it has no color of its own.
+function Esp.baseColor(opts, key)
+	if IDENTITY[key] then
+		return opts.color
+	elseif key == "distance" or key == "weapon" then
+		return WHITE
+	elseif key == "posture" then
+		return settings.colors.posture
+	end
+
+	return settings.colors.health
+end
+
+function Esp.colorOf(opts, key)
+	return opts.colors[key] or Esp.baseColor(opts, key)
+end
+
+-- Ally and demon colors win over the group color for the identity parts.
+local function overrideFor(entry)
 	if entry.player and Allies.settings.color and Allies.isAlly(entry.player) then
 		return Allies.settings.allyColor
 	end
@@ -9631,11 +9658,20 @@ local function colorFor(entry)
 		return settings.colors.demon
 	end
 
-	return entry.opts.color
+	return nil
 end
 
-function Esp.healthColor(fraction)
-	return LOW_HEALTH:Lerp(settings.colors.health, math.clamp(fraction, 0, 1))
+local function recolor(entry)
+	local override = overrideFor(entry)
+	local colors = entry.colors
+	for _, key in KEYS do
+		colors[key] = IDENTITY[key] and override or Esp.colorOf(entry.opts, key)
+	end
+	entry.color = colors.names
+end
+
+function Esp.healthColor(fraction, high)
+	return settings.colors.low:Lerp(high or settings.colors.health, math.clamp(fraction, 0, 1))
 end
 
 local function nameFor(model, player)
@@ -9823,7 +9859,7 @@ end
 
 local function updateHealth(entry)
 	local h = entry.humanoid
-	setFill(entry.healthFill, h.MaxHealth > 0 and h.Health / h.MaxHealth or 0, settings.colors.health, LOW_HEALTH)
+	setFill(entry.healthFill, h.MaxHealth > 0 and h.Health / h.MaxHealth or 0, entry.colors.health, settings.colors.low)
 end
 
 local function updatePosture(entry)
@@ -9835,7 +9871,7 @@ local function updatePosture(entry)
 
 	entry.postureBar.Visible = entry.opts.posture
 	local max = p:IsA("DoubleConstrainedValue") and p.MaxValue or 100
-	setFill(entry.postureFill, max > 0 and p.Value / max or 0, settings.colors.posture)
+	setFill(entry.postureFill, max > 0 and p.Value / max or 0, entry.colors.posture)
 end
 
 local function limbFraction(model, name)
@@ -9858,23 +9894,31 @@ local function updateLimbs(entry)
 		fraction = fraction or 0
 		if fractions[i] ~= fraction then
 			fractions[i] = fraction
-			setFill(entry.limbFills[i], fraction, settings.colors.health, LOW_HEALTH)
+			setFill(entry.limbFills[i], fraction, entry.colors.limbs, settings.colors.low)
 		end
 	end
 
 	entry.limbGrid.Visible = entry.opts.limbs and entry.hasLimbs
 end
 
+local function tint(color, text)
+	return string.format('<font color="#%s">%s</font>', color:ToHex(), text)
+end
+
+local function escape(text)
+	return (text:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
+end
+
 local function updateInfo(entry)
 	local opts = entry.opts
 	local parts = {}
 	if opts.distance and entry.distance < math.huge then
-		table.insert(parts, string.format("%dm", entry.distance))
+		table.insert(parts, tint(entry.colors.distance, string.format("%dm", entry.distance)))
 	end
 	if opts.weapon then
 		local weapon = weaponFor(entry.model)
 		if weapon then
-			table.insert(parts, weapon)
+			table.insert(parts, tint(entry.colors.weapon, escape(weapon)))
 		end
 	end
 
@@ -9887,10 +9931,10 @@ end
 
 local function style(entry)
 	local opts = entry.opts
-	local color = colorFor(entry)
-	entry.color = color
+	recolor(entry)
+	local colors = entry.colors
 	entry.name.Text = nameFor(entry.model, entry.player)
-	entry.name.TextColor3 = color
+	entry.name.TextColor3 = colors.names
 	entry.name.Visible = opts.names
 	entry.healthBar.Visible = opts.health
 	entry.gui.MaxDistance = settings.range
@@ -9901,8 +9945,8 @@ local function style(entry)
 	end
 
 	if entry.highlight then
-		entry.highlight.FillColor = color
-		entry.highlight.OutlineColor = color
+		entry.highlight.FillColor = colors.chams
+		entry.highlight.OutlineColor = colors.chams
 		entry.highlight.FillTransparency = settings.fill
 	end
 
@@ -9983,12 +10027,15 @@ local function addEntry(model)
 		gui = gui,
 		trove = entryTrove,
 		distance = math.huge,
+		colors = {},
 		postureValue = model:FindFirstChild("Posture"),
 		limbFractions = {},
 		hasLimbs = false,
 		name = text(gui, 1),
 		info = text(gui, 2)
 	}
+	entry.info.RichText = true
+	recolor(entry)
 	entry.healthBar, entry.healthFill = bar(gui, 3, 3)
 	entry.postureBar, entry.postureFill = bar(gui, 4, 2)
 	entry.limbGrid, entry.limbFills = limbGrid(gui, 5)
@@ -10023,7 +10070,7 @@ end
 
 local function highlightFor(entry)
 	if not entry.highlight then
-		local color = colorFor(entry)
+		local color = entry.colors.chams
 		entry.highlight = entry.trove:Add(create("Highlight", {
 			Name = "w_wOutline",
 			Adornee = entry.model,
@@ -10321,7 +10368,9 @@ function Preview.build(Box, trove)
 
 		local opts = which == "NPCs" and settings.npcs or settings.players
 		local sample = SAMPLES[which]
-		local color = opts.color
+		local function pick(key)
+			return Esp.colorOf(opts, key)
+		end
 		local shown = settings.enabled and opts.enabled
 		local centerX = math.round(width / 2)
 
@@ -10347,11 +10396,12 @@ function Preview.build(Box, trove)
 		end
 
 		if opts.chams then
-			local tint = BODY:Lerp(color, 1 - settings.fill)
+			local chams = pick("chams")
+			local tint = BODY:Lerp(chams, 1 - settings.fill)
 			for _, frame in parts do
 				frame.BackgroundColor3 = tint
 				table.insert(strokes, create("UIStroke", {
-					Color = color,
+					Color = chams,
 					Thickness = 1,
 					Parent = frame
 				}))
@@ -10370,13 +10420,13 @@ function Preview.build(Box, trove)
 			elseif settings.tracerFrom == "Mouse" then
 				origin = Vector2.new(width * 0.2, HEIGHT * 0.85)
 			end
-			local tracer = rect(overlay, 0, 0, 1, 1, color)
+			local tracer = rect(overlay, 0, 0, 1, 1, pick("tracers"))
 			placeLine(tracer, origin, Vector2.new(centerX, boxY + boxHeight))
 		end
 
 		if opts.boxes then
 			if opts.boxFill then
-				rect(overlay, boxX, boxY, boxWidth, boxHeight, color, 0.85)
+				rect(overlay, boxX, boxY, boxWidth, boxHeight, pick("boxFill"), 0.85)
 			end
 
 			local length = if opts.boxStyle == "Corners" then math.round(math.min(boxWidth, boxHeight) * 0.25) else nil
@@ -10397,35 +10447,35 @@ function Preview.build(Box, trove)
 				rect(overlay, l[1] - 1, l[2] - 1, l[3] + 2, l[4] + 2, OUTLINE)
 			end
 			for _, l in lines do
-				rect(overlay, l[1], l[2], l[3], l[4], color)
+				rect(overlay, l[1], l[2], l[3], l[4], pick("boxes"))
 			end
 
 			if opts.boxHealth then
 				local filled = math.round(boxHeight * HEALTH)
 				rect(overlay, boxX - 6, boxY - 1, 4, boxHeight + 2, OUTLINE)
-				rect(overlay, boxX - 5, boxY + boxHeight - filled, 2, filled, Esp.healthColor(HEALTH))
+				rect(overlay, boxX - 5, boxY + boxHeight - filled, 2, filled, Esp.healthColor(HEALTH, pick("boxHealth")))
 			end
 		end
 
 		local stack = {}
 		if opts.names then
-			table.insert(stack, { kind = "text", text = sample.name, color = color })
+			table.insert(stack, { kind = "text", text = sample.name, color = pick("names") })
 		end
 		local info = {}
 		if opts.distance then
-			table.insert(info, string.match(sample.info, "^(%S+)"))
+			table.insert(info, string.format('<font color="#%s">%s</font>', pick("distance"):ToHex(), string.match(sample.info, "^(%S+)")))
 		end
 		if opts.weapon then
-			table.insert(info, string.match(sample.info, "(%S+)$"))
+			table.insert(info, string.format('<font color="#%s">%s</font>', pick("weapon"):ToHex(), string.match(sample.info, "(%S+)$")))
 		end
 		if #info > 0 then
-			table.insert(stack, { kind = "text", text = table.concat(info, "  "), color = Color3.new(1, 1, 1) })
+			table.insert(stack, { kind = "text", text = table.concat(info, "  "), color = Color3.new(1, 1, 1), rich = true })
 		end
 		if opts.health then
-			table.insert(stack, { kind = "bar", height = 3, fraction = HEALTH, color = Esp.healthColor(HEALTH) })
+			table.insert(stack, { kind = "bar", height = 3, fraction = HEALTH, color = Esp.healthColor(HEALTH, pick("health")) })
 		end
 		if opts.posture then
-			table.insert(stack, { kind = "bar", height = 2, fraction = POSTURE, color = settings.colors.posture })
+			table.insert(stack, { kind = "bar", height = 2, fraction = POSTURE, color = pick("posture") })
 		end
 		if opts.limbs then
 			table.insert(stack, { kind = "limbs" })
@@ -10442,7 +10492,7 @@ function Preview.build(Box, trove)
 				y -= 9
 				for i, fraction in LIMB_SAMPLE do
 					local back = rect(overlay, centerX - 35 + (i - 1) % 2 * 36, y + (i - 1) // 2 * 5, 34, 4, BAR_BACK, 0.25)
-					rect(back, 1, 1, math.round(32 * fraction), 2, Esp.healthColor(fraction))
+					rect(back, 1, 1, math.round(32 * fraction), 2, Esp.healthColor(fraction, pick("limbs")))
 				end
 			else
 				local size = settings.textSize
@@ -10454,6 +10504,7 @@ function Preview.build(Box, trove)
 					FontFace = Sense.Theme.Font,
 					TextSize = size,
 					TextColor3 = item.color,
+					RichText = item.rich == true,
 					TextStrokeTransparency = 0.4,
 					Text = item.text,
 					Parent = overlay
@@ -10511,13 +10562,56 @@ local Visuals = {
 	Icon = "eye",
 }
 
+-- One per ESP group: keeps the pickers that follow a default showing that default.
+local syncers = {}
+
 local function refresh()
+	for _, sync in syncers do
+		sync()
+	end
+
 	Esp.refresh()
 	Draw.refresh()
 	Preview.update()
 end
 
+-- Config files store colors as hex, so compare with that much slack.
+local function close(a, b)
+	return math.abs(a.R - b.R) < 0.004 and math.abs(a.G - b.G) < 0.004 and math.abs(a.B - b.B) < 0.004
+end
+
 local function groupBox(Tab, side, title, prefix, colorFlag, opts, extra)
+	local pickers = {}
+
+	local function sync()
+		for key, picker in pickers do
+			local base = Esp.baseColor(opts, key)
+			local custom = opts.colors[key]
+			if custom and close(custom, base) then
+				opts.colors[key] = nil
+				custom = nil
+			end
+			if not custom then
+				picker:Set(base, true)
+			end
+		end
+	end
+
+	table.insert(syncers, sync)
+
+	-- Gives an option's toggle its own color swatch.
+	local function withColor(toggle, key, flag)
+		toggle:AddColorPicker({
+			Flag = flag .. "Color",
+			Default = Esp.baseColor(opts, key),
+			Callback = function(color)
+				opts.colors[key] = not close(color, Esp.baseColor(opts, key)) and color or nil
+				refresh()
+			end,
+		})
+		pickers[key] = toggle.Addons[#toggle.Addons]
+	end
+
 	local Box = Tab:AddGroupbox({
 		Name = title,
 		Side = side
@@ -10556,7 +10650,7 @@ local function groupBox(Tab, side, title, prefix, colorFlag, opts, extra)
 		{ "Limb health", "Limbs", "limbs" },
 		{ "Outline", "Chams", "chams" },
 	} do
-		Box:AddToggle({
+		withColor(Box:AddToggle({
 			Text = def[1],
 			Flag = prefix .. def[2],
 			Default = opts[def[3]],
@@ -10564,7 +10658,7 @@ local function groupBox(Tab, side, title, prefix, colorFlag, opts, extra)
 				opts[def[3]] = value
 				refresh()
 			end,
-		})
+		}), def[3], prefix .. def[2])
 	end
 
 	if not Draw.available then
@@ -10578,7 +10672,7 @@ local function groupBox(Tab, side, title, prefix, colorFlag, opts, extra)
 
 	Box:AddDivider()
 
-	Box:AddToggle({
+	withColor(Box:AddToggle({
 		Text = "Boxes",
 		Flag = prefix .. "Boxes",
 		Default = opts.boxes,
@@ -10586,7 +10680,7 @@ local function groupBox(Tab, side, title, prefix, colorFlag, opts, extra)
 			opts.boxes = value
 			refresh()
 		end,
-	})
+	}), "boxes", prefix .. "Boxes")
 
 	Box:AddDropdown({
 		Text = "Box style",
@@ -10599,7 +10693,7 @@ local function groupBox(Tab, side, title, prefix, colorFlag, opts, extra)
 		end,
 	})
 
-	Box:AddToggle({
+	withColor(Box:AddToggle({
 		Text = "Box fill",
 		Flag = prefix .. "BoxFill",
 		Default = opts.boxFill,
@@ -10607,9 +10701,9 @@ local function groupBox(Tab, side, title, prefix, colorFlag, opts, extra)
 			opts.boxFill = value
 			refresh()
 		end,
-	})
+	}), "boxFill", prefix .. "BoxFill")
 
-	Box:AddToggle({
+	withColor(Box:AddToggle({
 		Text = "Health bar on box",
 		Flag = prefix .. "BoxHealth",
 		Default = opts.boxHealth,
@@ -10617,9 +10711,9 @@ local function groupBox(Tab, side, title, prefix, colorFlag, opts, extra)
 			opts.boxHealth = value
 			refresh()
 		end,
-	})
+	}), "boxHealth", prefix .. "BoxHealth")
 
-	Box:AddToggle({
+	withColor(Box:AddToggle({
 		Text = "Tracers",
 		Flag = prefix .. "Tracers",
 		Default = opts.tracers,
@@ -10627,7 +10721,7 @@ local function groupBox(Tab, side, title, prefix, colorFlag, opts, extra)
 			opts.tracers = value
 			refresh()
 		end,
-	})
+	}), "tracers", prefix .. "Tracers")
 
 	return Box
 end
@@ -10717,6 +10811,17 @@ function Visuals.build(Tab, ctx)
 		Default = colors.posture,
 		Callback = function(color)
 			colors.posture = color
+			refresh()
+		end,
+	})
+
+	Main:AddLabel({
+		Text = "Low health color"
+	}):AddColorPicker({
+		Flag = "VisualsLowHealthColor",
+		Default = colors.low,
+		Callback = function(color)
+			colors.low = color
 			refresh()
 		end,
 	})
@@ -16486,7 +16591,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "4818e23"
+	Id = "95e6a22"
 }
 end
 
