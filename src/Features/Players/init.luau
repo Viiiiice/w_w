@@ -75,7 +75,8 @@ local function buildList(Tab, ctx)
 	local silent = false
 
 	local function selectedOk()
-		return selected ~= nil and selected.Parent == Players
+		-- Not `== Players`: Services hands out a cloneref'd Players, which never equals the real parent.
+		return selected ~= nil and selected.Parent ~= nil
 	end
 
 	local function values()

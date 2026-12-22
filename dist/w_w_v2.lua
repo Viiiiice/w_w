@@ -1,4 +1,4 @@
--- w_w v2 build 96a3738, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 4818e23, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,10 +23,11 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.6.1",
+		Version = "2.6.2",
 		Date = "2026-12-21",
 		Changes = {
-			"Fix: the ESP now recolors or hides a player the moment you add or remove them as an ally"
+			"Fix: picking a player in the Players tab now shows their info and the Ally toggle and buttons work",
+			"The ESP recolors or hides a player the moment you add or remove them as an ally"
 		}
 	}
 }
@@ -8970,7 +8971,8 @@ local function buildList(Tab, ctx)
 	local silent = false
 
 	local function selectedOk()
-		return selected ~= nil and selected.Parent == Players
+		-- Not `== Players`: Services hands out a cloneref'd Players, which never equals the real parent.
+		return selected ~= nil and selected.Parent ~= nil
 	end
 
 	local function values()
@@ -16484,7 +16486,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "96a3738"
+	Id = "4818e23"
 }
 end
 
