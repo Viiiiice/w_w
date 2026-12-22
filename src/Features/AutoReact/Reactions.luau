@@ -20,6 +20,9 @@ end
 
 Reactions.cleanId = cleanId
 
+local MOVE_EARLIER = 0.02
+local MOVE_LATER = 0.08
+
 local function sortMarkers(r)
 	table.sort(r.markers, function(a, b)
 		return a.t < b.t
@@ -45,6 +48,8 @@ local function estimate(samples)
 
 	return bestT, bestCount
 end
+
+Reactions.estimate = estimate
 
 local function relearn(r)
 	local t, agree = estimate(r.samples)
@@ -90,6 +95,9 @@ local function migrate(r)
 	end
 	if #r.markers == 0 then
 		r.suggested = nil
+	end
+	if r.suggested then
+		r.guess = tonumber(r.guess) or r.markers[1].t
 	end
 	return r
 end
@@ -196,6 +204,10 @@ function Reactions.updateMarker(id, index, fields)
 		marker[k] = v
 	end
 	marker.t = math.max(0, marker.t)
+	if fields.t then
+		marker.from = nil
+		marker.keep = nil
+	end
 	r.learned = false
 	r.agree = nil
 	r.suggested = nil
@@ -214,7 +226,49 @@ function Reactions.removeMarker(id, index)
 	end
 end
 
-function Reactions.addSample(id, hit, defaultAction)
+local function nearestMarker(r, t)
+	local best
+	for _, marker in ipairs(r.markers) do
+		if not best or math.abs(marker.t - t) < math.abs(best.t - t) then
+			best = marker
+		end
+	end
+
+	return best
+end
+
+local function correct(r, hit)
+	local marker = nearestMarker(r, hit)
+	if not marker or marker.keep then
+		return nil
+	end
+
+	local own = {}
+	for _, sample in ipairs(r.samples) do
+		if nearestMarker(r, sample) == marker then
+			table.insert(own, sample)
+		end
+	end
+
+	local t, agree = estimate(own)
+	local from = marker.t
+	if not t or agree < Reactions.hitsNeeded or (t >= from - MOVE_EARLIER and t <= from + MOVE_LATER) then
+		return nil
+	end
+
+	marker.from = marker.from or from
+	marker.t = t
+	sortMarkers(r)
+
+	return {
+		action = marker.action,
+		from = from,
+		to = t,
+		hits = agree
+	}
+end
+
+function Reactions.addSample(id, hit, defaultAction, fix)
 	id = cleanId(id)
 	if not id then
 		return
@@ -222,6 +276,7 @@ function Reactions.addSample(id, hit, defaultAction)
 	if Reactions.isIgnored(id) then
 		return nil
 	end
+	local moved
 	local r = ensure(id)
 	local samples = r.samples
 	table.insert(samples, hit)
@@ -232,9 +287,17 @@ function Reactions.addSample(id, hit, defaultAction)
 	if r.suggested then
 		local _, agree = estimate(samples)
 		if agree >= Reactions.hitsNeeded then
+			local from = r.markers[1].t
 			r.suggested = nil
 			r.learned = true
 			relearn(r)
+			moved = {
+				action = r.markers[1].action,
+				from = from,
+				to = r.markers[1].t,
+				hits = agree,
+				guess = true
+			}
 		end
 	elseif r.learned or #r.markers == 0 then
 		if #r.markers == 0 then
@@ -242,9 +305,42 @@ function Reactions.addSample(id, hit, defaultAction)
 		end
 		r.learned = true
 		relearn(r)
+	elseif fix then
+		moved = correct(r, hit)
 	end
 	changed(id)
-	return r
+
+	return r, moved
+end
+
+function Reactions.isMoved(r)
+	for _, marker in ipairs(r and r.markers or {}) do
+		if marker.from then
+			return true
+		end
+	end
+
+	return false
+end
+
+function Reactions.undoMoves(id)
+	id = cleanId(id)
+	local r = id and Reactions.data[id]
+	if not Reactions.isMoved(r) then
+		return false
+	end
+
+	for _, marker in ipairs(r.markers) do
+		if marker.from then
+			marker.t = marker.from
+			marker.from = nil
+			marker.keep = true
+		end
+	end
+	sortMarkers(r)
+	changed(id)
+
+	return true
 end
 
 function Reactions.suggestMany(guesses)
@@ -254,6 +350,7 @@ function Reactions.suggestMany(guesses)
 		local r = id and ensure(id)
 		if r and not r.ignored and #r.markers == 0 then
 			r.markers = { { t = math.max(0, guess.t), action = guess.action } }
+			r.guess = guess.t
 			r.swing = guess.swing
 			r.suggested = true
 			r.learned = false
@@ -266,6 +363,32 @@ function Reactions.suggestMany(guesses)
 	end
 
 	return added
+end
+
+function Reactions.setGuess(id, t)
+	local r = Reactions.get(id)
+	if r then
+		r.guess = t
+		Reactions.save()
+	end
+end
+
+function Reactions.shiftGuesses(shiftFor)
+	local shifted = 0
+	for id, r in pairs(Reactions.data) do
+		if r.suggested and r.guess then
+			local t = math.max(0, r.guess + shiftFor(id))
+			if math.abs(r.markers[1].t - t) > 0.001 then
+				r.markers[1].t = t
+				shifted += 1
+			end
+		end
+	end
+	if shifted > 0 then
+		changed(nil)
+	end
+
+	return shifted
 end
 
 function Reactions.suggestedCount()
@@ -285,6 +408,7 @@ function Reactions.clearSuggested()
 		if r.suggested then
 			removed += 1
 			r.suggested = nil
+			r.guess = nil
 			r.swing = nil
 			r.markers = {}
 			if #r.samples == 0 and not (r.hits and #r.hits > 0) and not r.ignored then
@@ -440,6 +564,12 @@ function Reactions.byHand(id)
 	return r ~= nil and #r.markers > 0 and Reactions.kind(r) == "Set by hand"
 end
 
+function Reactions.proven(id)
+	local r = Reactions.get(id)
+
+	return r ~= nil and r.learned == true and (r.agree or 0) >= math.max(2, Reactions.hitsNeeded)
+end
+
 function Reactions.savedCount()
 	local n = 0
 	for _, r in pairs(Reactions.data) do
@@ -452,7 +582,9 @@ function Reactions.savedCount()
 end
 
 function Reactions.describeMarker(m)
-	return string.format("%s %.2fs", m.action, m.t)
+	local text = string.format("%s %.2fs", m.action, m.t)
+
+	return m.from and string.format("%s (was %.2fs)", text, m.from) or text
 end
 
 function Reactions.describe(id)

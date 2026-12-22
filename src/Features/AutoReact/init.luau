@@ -4,6 +4,7 @@ local Engine = require("Features/AutoReact/Engine")
 local HitboxView = require("Features/AutoReact/HitboxView")
 local GameMoves = require("Features/AutoReact/GameMoves")
 local Sources = require("Features/AutoReact/Sources")
+local WeaponTiming = require("Features/AutoReact/WeaponTiming")
 local Logger = require("Features/AnimationLogger/Logger")
 local Names = require("Features/AnimationLogger/Names")
 
@@ -62,7 +63,7 @@ local function buildMain(Tab, settings)
 
 	Main:AddDropdown({
 		Text = "React to",
-		Description = "Markers you set by hand always work.",
+		Description = "Your own and proven ones always work.",
 		Flag = "ReactSources",
 		Options = Sources.GROUPS,
 		Multi = true,
@@ -467,6 +468,21 @@ local function watchMisses(ctx)
 		last = now
 		ctx.notify("Hit by " .. nameOf(id), reason, MISS_TIME)
 	end)
+
+	ctx.trove:Connect(Engine.Fixed, function(id, moved)
+		ctx.notify(
+			"Fixed " .. nameOf(id),
+			string.format(
+				"%s moved from %.2fs to %.2fs, where %d hits really landed.%s",
+				moved.action,
+				moved.from,
+				moved.to,
+				moved.hits,
+				moved.guess and "" or " You can undo it in Reactions."
+			),
+			MISS_TIME
+		)
+	end)
 end
 
 function AutoReact.build(Tab, ctx)
@@ -482,6 +498,7 @@ function AutoReact.build(Tab, ctx)
 	watchMisses(ctx)
 
 	Engine.start(ctx.trove)
+	WeaponTiming.start(ctx.trove)
 end
 
 function AutoReact.status()

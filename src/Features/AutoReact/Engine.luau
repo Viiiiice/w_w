@@ -19,6 +19,7 @@ local Engine = {
 	settings = {
 		enabled = false,
 		learn = false,
+		fixMarkers = true,
 		useLearned = true,
 		useSuggested = true,
 		useGameMoves = true,
@@ -47,6 +48,7 @@ local Engine = {
 		keys = table.clone(Config.AutoReact.Keys),
 	},
 	Learned = Signal.new(),
+	Fixed = Signal.new(),
 	Missed = Signal.new(),
 	lastMiss = nil,
 }
@@ -477,7 +479,7 @@ local function whyNot(id, r, model, near)
 		return "far"
 	elseif wasHit(model, os.clock()) then
 		return "stunned"
-	elseif not Sources.allowed(id, s.sources) and not Reactions.byHand(id) then
+	elseif not Sources.allowed(id, s.sources) and not Reactions.byHand(id) and not Reactions.proven(id) then
 		return "group"
 	elseif not r or #r.markers == 0 then
 		return "none"
@@ -543,6 +545,7 @@ local function onPlayed(model, track, rawId)
 		start = now,
 		reason = reason,
 		learn = s.learn and near and not track.Looped and reason ~= "stunned" and reason ~= "group" and not ignored,
+		fix = s.enabled and s.fixMarkers and near and not track.Looped and r ~= nil and #r.markers > 0 and not ignored,
 		explain = s.enabled and s.explain and not track.Looped and (r ~= nil or Sources.isAttack(id)),
 		distance = distance,
 		range = limit,
@@ -551,7 +554,7 @@ local function onPlayed(model, track, rawId)
 		breaksParry = r and r.breaksParry,
 		markerAt = r and r.markers[1] and r.markers[1].t
 	}
-	if attempt.learn or attempt.explain then
+	if attempt.learn or attempt.fix or attempt.explain then
 		prune(now)
 		table.insert(pending, attempt)
 	end
@@ -631,9 +634,23 @@ local function onDamaged()
 
 	local p = best.pending
 	table.remove(pending, table.find(pending, p))
-	if p.learn and canLearn and p.reason ~= "stunned" and Engine.settings.learn then
-		local r = Reactions.addSample(p.id, best.position, Engine.settings.learnAction)
-		Engine.Learned:Fire(p.id, r)
+	local moved
+	local learn = p.learn and Engine.settings.learn
+	local fix = p.fix and Engine.settings.fixMarkers
+	if (learn or fix) and canLearn and p.reason ~= "stunned" then
+		local r
+		local action = p.breaksParry and "Dash" or Engine.settings.learnAction
+		r, moved = Reactions.addSample(p.id, best.position, action, fix)
+		if learn and not moved then
+			Engine.Learned:Fire(p.id, r)
+		end
+	end
+
+	if moved then
+		Engine.lastMiss = p.id
+		Engine.Fixed:Fire(p.id, moved)
+
+		return
 	end
 
 	if p.explain and Engine.settings.enabled and Engine.settings.explain then
@@ -659,7 +676,7 @@ local function watchCharacter(charTrove, character)
 	local last = humanoid.Health
 	charTrove:Connect(humanoid.HealthChanged, function(health)
 		local s = Engine.settings
-		if health < last - 0.01 and (s.learn or (s.enabled and s.explain)) then
+		if health < last - 0.01 and (s.learn or (s.enabled and (s.explain or s.fixMarkers))) then
 			onDamaged()
 		end
 		last = health

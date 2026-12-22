@@ -21,6 +21,13 @@ return {
 		MaxOutlines = 20,
 	},
 
+	AutoFarm = {
+		Minigames = "HUD_Stay_IgnoreInset.Interactions.Minigames",
+		Questions = "HUD_Stay_Inset.Notifications.Questions",
+		MoneyMenu = "HUD_Stay_IgnoreInset.Menus.Skilltree",
+		Stations = "Thrown",
+	},
+
 	AutoReact = {
 		Folder = "w_w/reactions",
 		Range = 18,
