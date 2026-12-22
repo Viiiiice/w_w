@@ -1,9 +1,9 @@
 return {
 	{
-		Version = "2.8.6",
+		Version = "2.8.7",
 		Date = "2026-12-22",
 		Changes = {
-			"New Event alert in Settings: rings when an event prompt shows up while you're tabbed out"
+			"New Hide my own faction / race switch for players and NPCs in the Visuals tab"
 		}
 	}
 }

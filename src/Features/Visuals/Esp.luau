@@ -11,6 +11,7 @@ local RunService = Services.RunService
 local LocalPlayer = Players.LocalPlayer
 
 local UPDATE_INTERVAL = 0.2
+local SIDE_INTERVAL = 1
 local LOW_HEALTH = Color3.fromRGB(230, 60, 60)
 local WHITE = Color3.new(1, 1, 1)
 -- Every ESP part that can have its own color. Identity parts follow the group color (and the
@@ -44,6 +45,7 @@ local function group(enabled, color)
 		boxFill = false,
 		boxHealth = true,
 		tracers = false,
+		hideOwn = false,
 		-- Per-part color overrides, by key in KEYS. Missing means follow the default.
 		colors = {}
 	}
@@ -83,6 +85,7 @@ local enabledTrove
 local folder
 local pending = {}
 local elapsed = 0
+local sinceSides = 0
 
 local function create(class, props)
 	local inst = Instance.new(class)
@@ -180,6 +183,27 @@ local function playerOf(model)
 	return named and named:IsA("Player") and named or nil
 end
 
+-- The faction decides when you both have one, otherwise the race. Anyone with neither is left in.
+local function sameSide(model)
+	local mine = LocalPlayer.Character
+	if not mine then
+		return false
+	end
+
+	local team, race = mine:GetAttribute("Team"), mine:GetAttribute("Race")
+	local theirTeam, theirRace = model:GetAttribute("Team"), model:GetAttribute("Race")
+	if team and theirTeam then
+		return team == theirTeam
+	end
+	if race and theirRace then
+		return race == theirRace
+	end
+
+	local side = team or race
+
+	return side ~= nil and side == (theirTeam or theirRace)
+end
+
 local function wanted(model)
 	if model == LocalPlayer.Character or not model:IsA("Model") then
 		return false
@@ -191,9 +215,16 @@ local function wanted(model)
 			return false
 		end
 
+		if settings.players.hideOwn and sameSide(model) then
+			return false
+		end
+
 		return player ~= LocalPlayer and settings.players.enabled
 	end
 	if not settings.npcs.enabled then
+		return false
+	end
+	if settings.npcs.hideOwn and sameSide(model) then
 		return false
 	end
 
@@ -562,7 +593,35 @@ local function highlightFor(entry)
 	return entry.highlight
 end
 
+local function charactersFolder()
+	return Path.find(Config.Visuals.Characters)
+end
+
+-- factions can show up after the character does, and yours can change
+local function recheck()
+	for model in table.clone(entries) do
+		if not wanted(model) then
+			removeEntry(model)
+		end
+	end
+	local live = charactersFolder()
+	for _, model in live and live:GetChildren() or {} do
+		addEntry(model)
+	end
+	for _, player in Players:GetPlayers() do
+		if player.Character then
+			addEntry(player.Character)
+		end
+	end
+end
+
 local function step(dt)
+	sinceSides += dt
+	if sinceSides >= SIDE_INTERVAL and (settings.players.hideOwn or settings.npcs.hideOwn) then
+		sinceSides = 0
+		recheck()
+	end
+
 	elapsed += dt
 	if elapsed < UPDATE_INTERVAL then
 		return
@@ -609,10 +668,6 @@ local function step(dt)
 			entry.highlight.Enabled = false
 		end
 	end
-end
-
-local function charactersFolder()
-	return Path.find(Config.Visuals.Characters)
 end
 
 local function enable()
@@ -676,20 +731,7 @@ function Esp.refresh()
 		return
 	end
 
-	for model in table.clone(entries) do
-		if not wanted(model) then
-			removeEntry(model)
-		end
-	end
-	local live = charactersFolder()
-	for _, model in live and live:GetChildren() or {} do
-		addEntry(model)
-	end
-	for _, player in Players:GetPlayers() do
-		if player.Character then
-			addEntry(player.Character)
-		end
-	end
+	recheck()
 
 	for _, entry in entries do
 		style(entry)

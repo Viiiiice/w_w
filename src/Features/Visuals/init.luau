@@ -80,6 +80,16 @@ local function groupBox(Tab, side, title, prefix, colorFlag, opts, extra)
 		end,
 	})
 
+	Box:AddToggle({
+		Text = "Hide my own faction / race",
+		Flag = prefix .. "HideOwn",
+		Default = opts.hideOwn,
+		Callback = function(value)
+			opts.hideOwn = value
+			refresh()
+		end,
+	})
+
 	Box:AddDivider()
 
 	if extra then
