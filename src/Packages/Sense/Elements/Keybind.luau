@@ -56,6 +56,8 @@ return function(parent: any, holder: Frame, options: Types.KeybindOptions): any
 	local element = Base.new(parent.Groupbox, "Keybind", options.Flag, options.Default or NONE)
 	element.Mode = options.Mode or "Toggle"
 	element.Active = false
+	element.Parent = parent
+	element.Name = options.Text or parent.Text or options.Flag or "Keybind"
 
 	local button: TextButton = Util.create("TextButton", {
 		Size = UDim2.fromScale(0, 1),
@@ -69,9 +71,13 @@ return function(parent: any, holder: Frame, options: Types.KeybindOptions): any
 		Parent = holder,
 	})
 
-	local function refresh()
+	function element.KeyText(): string
 		local key: Enum.KeyCode = element.Value
-		local name = if key == NONE then "-" else (SHORT_NAMES[key.Name] or string.upper(key.Name))
+		return if key == NONE then "-" else (SHORT_NAMES[key.Name] or string.upper(key.Name))
+	end
+
+	local function refresh()
+		local name = element.KeyText()
 		button.Text = `[{name}]`
 		button.TextColor3 = Theme.TextDim
 	end
@@ -270,6 +276,11 @@ return function(parent: any, holder: Frame, options: Types.KeybindOptions): any
 
 	refresh()
 	refreshModes()
+
+	-- Keys that only open something have no on/off state to list.
+	if options.Modes ~= false then
+		table.insert(library._keybinds, element)
+	end
 
 	if element.Mode == "Always" or element.Mode == "OffHold" then
 		setActive(true)

@@ -47,7 +47,7 @@ local function buildMain(Tab, settings)
 		Callback = function(value)
 			settings.enabled = value
 		end,
-	}):AddKeybind({ Flag = "ReactEnabledKey", Mode = "Toggle" })
+	}):AddKeybind({ Text = "Auto react", Flag = "ReactEnabledKey", Mode = "Toggle" })
 
 	Main:AddToggle({
 		Text = "Say why it failed",

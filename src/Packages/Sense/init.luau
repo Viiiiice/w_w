@@ -15,6 +15,7 @@ local UserInputService = game:GetService("UserInputService")
 local Signal = require(script.Parent.Signal)
 local Trove = require(script.Parent.Trove)
 local Cursor = require(script.Cursor)
+local KeybindList = require(script.KeybindList)
 local Notify = require(script.Notify)
 local Theme = require(script.Theme)
 local Types = require(script.Types)
@@ -63,6 +64,8 @@ local Library = {
 	_external = {} :: {[any]: boolean},
 	_popup = nil :: Popup?,
 	_watermark = nil :: any,
+	_keybindList = nil :: any,
+	_keybinds = {} :: {any},
 	_texture = nil :: any,
 	_icons = {} :: {[string]: any},
 	_search = {} :: {any},
@@ -229,6 +232,32 @@ function Library:SetWatermarkPosition(position: Types.WatermarkPosition)
 	end
 end
 
+-- Shows the draggable list of bound keys. Pass false to remove it.
+function Library:SetKeybindList(options: (Types.KeybindListOptions | boolean)?): any
+	if self._keybindList then
+		self._keybindList:Destroy()
+		self._keybindList = nil
+	end
+	if options == false then
+		return nil
+	end
+	local resolved: Types.KeybindListOptions = if typeof(options) == "table" then options else {}
+	self._keybindList = KeybindList.new(self, resolved)
+	return self._keybindList
+end
+
+function Library:GetKeybindListPosition(): Types.WatermarkPosition?
+	return KeybindList.getPosition()
+end
+
+function Library:SetKeybindListPosition(position: Types.WatermarkPosition)
+	local spot = KeybindList.setPosition(self, position)
+
+	if self._keybindList then
+		self._keybindList.Root.Position = spot
+	end
+end
+
 function Library:GetConfig(): {[string]: any}
 	local config: {[string]: any} = {}
 	for flag, element in self.Elements do
@@ -320,6 +349,7 @@ function Library:Unload()
 	table.clear(self.Windows)
 	table.clear(self.Flags)
 	table.clear(self.Elements)
+	table.clear(self._keybinds)
 
 	table.clear(self._external)
 	table.clear(self._icons)
@@ -327,6 +357,7 @@ function Library:Unload()
 
 	self._popup = nil
 	self._watermark = nil
+	self._keybindList = nil
 	self._texture = nil
 	self._modal = nil
 	self._cursor = nil

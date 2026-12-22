@@ -51,6 +51,39 @@ local function buildMenu(Tab, ctx)
 		end,
 	})
 
+	local activeOnly = false
+	local showList = true
+
+	local function refreshList()
+		Sense:SetKeybindList(showList and {
+			ActiveOnly = activeOnly
+		} or false)
+	end
+
+	Menu:AddToggle({
+		Text = "Keybind list",
+		Flag = "KeybindList",
+		Default = showList,
+
+		Callback = function(enabled)
+			showList = enabled
+			refreshList()
+		end,
+	})
+
+	Menu:AddToggle({
+		Text = "Only list active keybinds",
+		Flag = "KeybindListActiveOnly",
+		Default = activeOnly,
+
+		Callback = function(enabled)
+			activeOnly = enabled
+			refreshList()
+		end,
+	})
+
+	refreshList()
+
 	Menu:AddDivider()
 	ConfirmButton(Menu, "Unload", function()
 		Sense:Unload()

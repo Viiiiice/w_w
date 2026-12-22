@@ -191,6 +191,7 @@ function Visuals.build(Tab, ctx)
 			Preview.update()
 		end,
 	}):AddKeybind({
+		Text = "ESP",
 		Flag = "VisualsEspKey",
 		Mode = "Toggle"
 	})

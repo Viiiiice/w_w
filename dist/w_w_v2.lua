@@ -1,4 +1,4 @@
--- w_w v2 build 95e6a22, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 122c295, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,12 +23,11 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.7.0",
+		Version = "2.8.0",
 		Date = "2026-12-21",
 		Changes = {
-			"Every ESP option has its own color swatch: names, distance, weapon, health, posture, limbs, outline, boxes, box fill, box health and tracers",
-			"New low health color for the health bars",
-			"A swatch you haven't changed follows the group, health or posture color. Ally and demon colors still apply to names, outlines, boxes and tracers"
+			"New keybind list: a draggable popout showing each bound key, its mode, and a light when it is active",
+			"Settings has toggles to hide the list or to show only active keybinds"
 		}
 	}
 }
@@ -8415,7 +8414,7 @@ local function buildMain(Tab, settings)
 		Callback = function(value)
 			settings.enabled = value
 		end,
-	}):AddKeybind({ Flag = "ReactEnabledKey", Mode = "Toggle" })
+	}):AddKeybind({ Text = "Auto react", Flag = "ReactEnabledKey", Mode = "Toggle" })
 
 	Main:AddToggle({
 		Text = "Say why it failed",
@@ -10745,6 +10744,7 @@ function Visuals.build(Tab, ctx)
 			Preview.update()
 		end,
 	}):AddKeybind({
+		Text = "ESP",
 		Flag = "VisualsEspKey",
 		Mode = "Toggle"
 	})
@@ -11775,6 +11775,8 @@ return function(parent: any, holder: Frame, options: Types.KeybindOptions): any
 	local element = Base.new(parent.Groupbox, "Keybind", options.Flag, options.Default or NONE)
 	element.Mode = options.Mode or "Toggle"
 	element.Active = false
+	element.Parent = parent
+	element.Name = options.Text or parent.Text or options.Flag or "Keybind"
 
 	local button: TextButton = Util.create("TextButton", {
 		Size = UDim2.fromScale(0, 1),
@@ -11788,9 +11790,13 @@ return function(parent: any, holder: Frame, options: Types.KeybindOptions): any
 		Parent = holder,
 	})
 
-	local function refresh()
+	function element.KeyText(): string
 		local key: Enum.KeyCode = element.Value
-		local name = if key == NONE then "-" else (SHORT_NAMES[key.Name] or string.upper(key.Name))
+		return if key == NONE then "-" else (SHORT_NAMES[key.Name] or string.upper(key.Name))
+	end
+
+	local function refresh()
+		local name = element.KeyText()
 		button.Text = `[{name}]`
 		button.TextColor3 = Theme.TextDim
 	end
@@ -11990,6 +11996,11 @@ return function(parent: any, holder: Frame, options: Types.KeybindOptions): any
 	refresh()
 	refreshModes()
 
+	-- Keys that only open something have no on/off state to list.
+	if options.Modes ~= false then
+		table.insert(library._keybinds, element)
+	end
+
 	if element.Mode == "Always" or element.Mode == "OffHold" then
 		setActive(true)
 	end
@@ -12010,6 +12021,7 @@ local Util = require("Packages/Sense/Util")
 
 return function(groupbox: any, options: Types.LabelOptions): any
 	local element = Base.new(groupbox, "Label", nil, options.Text)
+	element.Text = options.Text
 	local row = Base.row(groupbox, 14)
 
 	local label = Util.label({
@@ -12248,6 +12260,7 @@ local create = Util.create
 return function(groupbox: any, options: Types.ToggleOptions): any
 	local library = groupbox.Library
 	local element = Base.new(groupbox, "Toggle", options.Flag, options.Default == true)
+	element.Text = options.Text
 	local row = Base.row(groupbox, 14)
 
 	local button = create("TextButton", {
@@ -12970,6 +12983,233 @@ function Icons.create(library: any, name: string, color: Color3): {[string]: any
 end
 
 return Icons
+end
+
+__modules["Packages/Sense/KeybindList"] = function()
+-- KeybindList
+-- Draggable popout listing the bound keys: indicator, name, key and mode.
+-- Container: ReplicatedStorage.Sense
+
+local RunService = game:GetService("RunService")
+
+local Theme = require("Packages/Sense/Theme")
+local Types = require("Packages/Sense/Types")
+local Util = require("Packages/Sense/Util")
+
+local UPDATE_INTERVAL = 0.1
+local WIDTH = 210
+local ROW_HEIGHT = 16
+local HEADER_HEIGHT = 22
+local BORDER = 5
+
+local MODE_NAMES: {[string]: string} = {
+	Always = "always",
+	Hold = "hold",
+	Toggle = "toggle",
+	OffHold = "off hold",
+}
+
+local create = Util.create
+
+local lastPosition: UDim2? = nil
+
+local KeybindList = {}
+KeybindList.__index = KeybindList
+
+local function isActive(bind: any): boolean
+	-- A bind on a toggle is as active as the toggle, however it was switched.
+	if bind.Parent.Type == "Toggle" then
+		return bind.Parent.Value == true
+	end
+
+	return bind.Active == true
+end
+
+local function makeRow(body: Frame, order: number)
+	local frame = create("Frame", {
+		Size = UDim2.new(1, 0, 0, ROW_HEIGHT),
+		BackgroundTransparency = 1,
+		LayoutOrder = order,
+		Parent = body,
+	})
+	local dot = create("Frame", {
+		Position = UDim2.new(0, 8, 0.5, -3),
+		Size = UDim2.fromOffset(6, 6),
+		BackgroundColor3 = Theme.ControlOff,
+		Parent = frame,
+	})
+	local name = Util.label({
+		Position = UDim2.fromOffset(20, 0),
+		Size = UDim2.new(1, -110, 1, 0),
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Parent = frame,
+	})
+	local detail = Util.label({
+		Position = UDim2.new(1, -96, 0, 0),
+		Size = UDim2.new(0, 88, 1, 0),
+		TextSize = 11,
+		TextColor3 = Theme.TextDim,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		Parent = frame,
+	})
+
+	return { Frame = frame, Dot = dot, Name = name, Detail = detail }
+end
+
+function KeybindList.new(library: any, options: Types.KeybindListOptions): any
+	local self: any = setmetatable({}, KeybindList)
+	self.Library = library
+	self.ActiveOnly = options.ActiveOnly == true
+
+	local root = create("Frame", {
+		Name = "KeybindList",
+		Position = lastPosition or UDim2.new(0, 12, 0.4, 0),
+		Size = UDim2.fromOffset(WIDTH, HEADER_HEIGHT + BORDER * 2),
+		BackgroundColor3 = Theme.Outline,
+		Active = true,
+		Parent = library:GetGui(),
+	})
+	self.Root = root
+
+	local light1 = Util.inset(root, 1, Theme.WindowBorderLight)
+	local mid = Util.inset(light1, 1, Theme.WindowBorderMid)
+	local light2 = Util.inset(mid, 2, Theme.WindowBorderLight)
+	local body = Util.inset(light2, 1, Theme.Background)
+
+	create("Frame", {
+		Size = UDim2.new(1, 0, 0, 1),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		Parent = body,
+	}, {
+		create("UIGradient", {
+			Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, Theme.StripLeft),
+				ColorSequenceKeypoint.new(0.5, Theme.StripMiddle),
+				ColorSequenceKeypoint.new(1, Theme.StripRight),
+			}),
+		}),
+	})
+	Util.label({
+		Position = UDim2.fromOffset(0, 1),
+		Size = UDim2.new(1, 0, 0, HEADER_HEIGHT - 2),
+		Text = "keybinds",
+		FontFace = Theme.FontBold,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		Parent = body,
+	})
+
+	local list = create("Frame", {
+		Position = UDim2.fromOffset(0, HEADER_HEIGHT - 1),
+		Size = UDim2.new(1, 0, 1, -(HEADER_HEIGHT - 1)),
+		BackgroundTransparency = 1,
+		Parent = body,
+	}, {
+		create("UIListLayout", {
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}),
+	})
+
+	self._drag = library:Connect(root.InputBegan, function(input: InputObject)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+			return
+		end
+		local gui = library:GetGui()
+		local startMouse = Util.mouse()
+		local startPosition = root.AbsolutePosition - gui.AbsolutePosition
+
+		Util.drag(library, function(mouse: Vector2)
+			local delta = mouse - startMouse
+			local bounds, size = gui.AbsoluteSize, root.AbsoluteSize
+			local x = math.clamp(math.round(startPosition.X + delta.X), 0, math.max(0, bounds.X - size.X))
+			local y = math.clamp(math.round(startPosition.Y + delta.Y), 0, math.max(0, bounds.Y - size.Y))
+			root.Position = UDim2.fromOffset(x, y)
+			lastPosition = root.Position
+		end)
+	end)
+
+	local rows = {}
+
+	local function refresh()
+		local count = 0
+		for _, bind in library._keybinds do
+			local active = isActive(bind)
+			local bound = bind.Value ~= Enum.KeyCode.Unknown or bind.Mode == "Always"
+			if not bound or (self.ActiveOnly and not active) then
+				continue
+			end
+
+			count += 1
+			local row = rows[count]
+			if not row then
+				row = makeRow(list, count)
+				rows[count] = row
+			end
+
+			local mode = MODE_NAMES[bind.Mode] or string.lower(bind.Mode)
+			local key = if bind.Value == Enum.KeyCode.Unknown then "" else `[{bind.KeyText()}] `
+			row.Frame.Visible = true
+			row.Name.Text = bind.Name
+			row.Name.TextColor3 = if active then Theme.Text else Theme.TextDim
+			row.Detail.Text = key .. mode
+			row.Dot.BackgroundColor3 = if active then Theme.Accent else Theme.ControlOff
+		end
+
+		for index = count + 1, #rows do
+			rows[index].Frame.Visible = false
+		end
+
+		local rowsHeight = if count > 0 then count * ROW_HEIGHT + 4 else 0
+		root.Size = UDim2.fromOffset(WIDTH, HEADER_HEIGHT + BORDER * 2 + rowsHeight)
+	end
+	refresh()
+
+	local elapsed = 0
+	self._connection = library:Connect(RunService.RenderStepped, function(deltaTime: number)
+		elapsed += deltaTime
+		if elapsed >= UPDATE_INTERVAL then
+			elapsed = 0
+			refresh()
+		end
+	end)
+
+	return self
+end
+
+-- Where the user dragged it, or nil while it sits in its default spot.
+function KeybindList.getPosition(): Types.WatermarkPosition?
+	if not lastPosition then
+		return nil
+	end
+
+	return {
+		X = lastPosition.X.Offset,
+		Y = lastPosition.Y.Offset
+	}
+end
+
+function KeybindList.setPosition(library: any, position: Types.WatermarkPosition): UDim2
+	local bounds = library:GetGui().AbsoluteSize
+	local x = tonumber(position.X) or 12
+	local y = tonumber(position.Y) or 12
+
+	if bounds.X > 0 and bounds.Y > 0 then
+		x = math.clamp(x, 0, math.max(0, bounds.X - WIDTH))
+		y = math.clamp(y, 0, math.max(0, bounds.Y - HEADER_HEIGHT))
+	end
+
+	local spot = UDim2.fromOffset(math.round(x), math.round(y))
+	lastPosition = spot
+
+	return spot
+end
+
+function KeybindList.Destroy(self: any)
+	self.Library:Disconnect(self._connection)
+	self.Library:Disconnect(self._drag)
+	self.Root:Destroy()
+end
+
+return KeybindList
 end
 
 __modules["Packages/Sense/Notify"] = function()
@@ -14438,6 +14678,11 @@ export type WatermarkPosition = {
 	Y: number,
 }
 
+export type KeybindListOptions = {
+	-- Hide the binds that are not active right now.
+	ActiveOnly: boolean?,
+}
+
 export type NotifyOptions = {
 	Title: string?,
 	Text: string?,
@@ -15101,6 +15346,7 @@ local UserInputService = game:GetService("UserInputService")
 local Signal = require("Packages/Signal")
 local Trove = require("Packages/Trove")
 local Cursor = require("Packages/Sense/Cursor")
+local KeybindList = require("Packages/Sense/KeybindList")
 local Notify = require("Packages/Sense/Notify")
 local Theme = require("Packages/Sense/Theme")
 local Types = require("Packages/Sense/Types")
@@ -15149,6 +15395,8 @@ local Library = {
 	_external = {} :: {[any]: boolean},
 	_popup = nil :: Popup?,
 	_watermark = nil :: any,
+	_keybindList = nil :: any,
+	_keybinds = {} :: {any},
 	_texture = nil :: any,
 	_icons = {} :: {[string]: any},
 	_search = {} :: {any},
@@ -15315,6 +15563,32 @@ function Library:SetWatermarkPosition(position: Types.WatermarkPosition)
 	end
 end
 
+-- Shows the draggable list of bound keys. Pass false to remove it.
+function Library:SetKeybindList(options: (Types.KeybindListOptions | boolean)?): any
+	if self._keybindList then
+		self._keybindList:Destroy()
+		self._keybindList = nil
+	end
+	if options == false then
+		return nil
+	end
+	local resolved: Types.KeybindListOptions = if typeof(options) == "table" then options else {}
+	self._keybindList = KeybindList.new(self, resolved)
+	return self._keybindList
+end
+
+function Library:GetKeybindListPosition(): Types.WatermarkPosition?
+	return KeybindList.getPosition()
+end
+
+function Library:SetKeybindListPosition(position: Types.WatermarkPosition)
+	local spot = KeybindList.setPosition(self, position)
+
+	if self._keybindList then
+		self._keybindList.Root.Position = spot
+	end
+end
+
 function Library:GetConfig(): {[string]: any}
 	local config: {[string]: any} = {}
 	for flag, element in self.Elements do
@@ -15406,6 +15680,7 @@ function Library:Unload()
 	table.clear(self.Windows)
 	table.clear(self.Flags)
 	table.clear(self.Elements)
+	table.clear(self._keybinds)
 
 	table.clear(self._external)
 	table.clear(self._icons)
@@ -15413,6 +15688,7 @@ function Library:Unload()
 
 	self._popup = nil
 	self._watermark = nil
+	self._keybindList = nil
 	self._texture = nil
 	self._modal = nil
 	self._cursor = nil
@@ -15856,6 +16132,39 @@ local function buildMenu(Tab, ctx)
 		end,
 	})
 
+	local activeOnly = false
+	local showList = true
+
+	local function refreshList()
+		Sense:SetKeybindList(showList and {
+			ActiveOnly = activeOnly
+		} or false)
+	end
+
+	Menu:AddToggle({
+		Text = "Keybind list",
+		Flag = "KeybindList",
+		Default = showList,
+
+		Callback = function(enabled)
+			showList = enabled
+			refreshList()
+		end,
+	})
+
+	Menu:AddToggle({
+		Text = "Only list active keybinds",
+		Flag = "KeybindListActiveOnly",
+		Default = activeOnly,
+
+		Callback = function(enabled)
+			activeOnly = enabled
+			refreshList()
+		end,
+	})
+
+	refreshList()
+
 	Menu:AddDivider()
 	ConfirmButton(Menu, "Unload", function()
 		Sense:Unload()
@@ -16162,6 +16471,7 @@ local Storage = require("Util/Storage")
 local HttpService = Services.HttpService
 
 local WATERMARK = "WatermarkPosition"
+local KEYBIND_LIST = "KeybindListPosition"
 
 local Configs = {}
 
@@ -16233,6 +16543,7 @@ function Configs.save(Sense, name)
 
 	local data = strip(Sense:GetConfig())
 	data[WATERMARK] = Sense:GetWatermarkPosition()
+	data[KEYBIND_LIST] = Sense:GetKeybindListPosition()
 
 	local ok, err = Storage.writeJson(pathOf(name), data)
 	if not ok then
@@ -16261,6 +16572,9 @@ function Configs.load(Sense, name)
 	local spot = data[WATERMARK]
 	data[WATERMARK] = nil
 
+	local listSpot = data[KEYBIND_LIST]
+	data[KEYBIND_LIST] = nil
+
 	local applied, err = pcall(Sense.LoadConfig, Sense, strip(data))
 	if not applied then
 		return false, tostring(err)
@@ -16268,6 +16582,9 @@ function Configs.load(Sense, name)
 
 	if type(spot) == "table" then
 		Sense:SetWatermarkPosition(spot)
+	end
+	if type(listSpot) == "table" then
+		Sense:SetKeybindListPosition(listSpot)
 	end
 
 	return true, name
@@ -16591,7 +16908,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "95e6a22"
+	Id = "122c295"
 }
 end
 

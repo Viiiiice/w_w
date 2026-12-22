@@ -9,6 +9,7 @@ local Util = require(script.Parent.Parent.Util)
 
 return function(groupbox: any, options: Types.LabelOptions): any
 	local element = Base.new(groupbox, "Label", nil, options.Text)
+	element.Text = options.Text
 	local row = Base.row(groupbox, 14)
 
 	local label = Util.label({

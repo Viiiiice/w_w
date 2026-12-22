@@ -104,6 +104,11 @@ export type WatermarkPosition = {
 	Y: number,
 }
 
+export type KeybindListOptions = {
+	-- Hide the binds that are not active right now.
+	ActiveOnly: boolean?,
+}
+
 export type NotifyOptions = {
 	Title: string?,
 	Text: string?,

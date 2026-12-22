@@ -13,6 +13,7 @@ local create = Util.create
 return function(groupbox: any, options: Types.ToggleOptions): any
 	local library = groupbox.Library
 	local element = Base.new(groupbox, "Toggle", options.Flag, options.Default == true)
+	element.Text = options.Text
 	local row = Base.row(groupbox, 14)
 
 	local button = create("TextButton", {

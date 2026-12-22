@@ -5,6 +5,7 @@ local Storage = require("Util/Storage")
 local HttpService = Services.HttpService
 
 local WATERMARK = "WatermarkPosition"
+local KEYBIND_LIST = "KeybindListPosition"
 
 local Configs = {}
 
@@ -76,6 +77,7 @@ function Configs.save(Sense, name)
 
 	local data = strip(Sense:GetConfig())
 	data[WATERMARK] = Sense:GetWatermarkPosition()
+	data[KEYBIND_LIST] = Sense:GetKeybindListPosition()
 
 	local ok, err = Storage.writeJson(pathOf(name), data)
 	if not ok then
@@ -104,6 +106,9 @@ function Configs.load(Sense, name)
 	local spot = data[WATERMARK]
 	data[WATERMARK] = nil
 
+	local listSpot = data[KEYBIND_LIST]
+	data[KEYBIND_LIST] = nil
+
 	local applied, err = pcall(Sense.LoadConfig, Sense, strip(data))
 	if not applied then
 		return false, tostring(err)
@@ -111,6 +116,9 @@ function Configs.load(Sense, name)
 
 	if type(spot) == "table" then
 		Sense:SetWatermarkPosition(spot)
+	end
+	if type(listSpot) == "table" then
+		Sense:SetKeybindListPosition(listSpot)
 	end
 
 	return true, name
