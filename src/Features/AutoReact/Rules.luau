@@ -1,5 +1,8 @@
 local Config = require("Config")
 local Path = require("Util/Path")
+local Services = require("Util/Services")
+
+local LocalPlayer = Services.Players.LocalPlayer
 
 -- The game's own rules on who can hurt whom, so no parry is spent on an attack that can't count
 local Rules = {}
@@ -11,6 +14,15 @@ function Rules.load()
 	local ok, functions = pcall(require, module)
 
 	shared = ok and type(functions) == "table" and functions or nil
+end
+
+-- one of the game's own settings, like the key you feint with
+function Rules.setting(name)
+	local ok, value = pcall(function()
+		return shared.GetSetting(LocalPlayer, name)
+	end)
+
+	return ok and type(value) == "string" and value or nil
 end
 
 function Rules.canHit(attacker, me)

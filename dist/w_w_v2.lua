@@ -1,4 +1,4 @@
--- w_w v2 build 9af32ff, bundled by build.py. Edit src/ instead.
+-- w_w v2 build f88da24, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,10 +23,11 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.8.15",
+		Version = "2.8.16",
 		Date = "2026-12-22",
 		Changes = {
-			"Auto react dodges an attack that lands while your parry is on cooldown (toggle under When to react)"
+			"Auto react feints your own M1 when it's in the way of a parry (toggle under When to react)",
+			"It knows exactly when your swing stops blocking a parry, so fewer presses are ignored"
 		}
 	}
 }
@@ -5998,6 +5999,7 @@ local Engine = {
 		facingOnly = true,
 		cancelOnFeint = true,
 		dodgeOnCooldown = true,
+		feintToParry = true,
 		useHitboxes = true,
 		hitboxPadding = Config.AutoReact.HitboxPadding,
 		facingAngle = 70,
@@ -6042,6 +6044,11 @@ local HOLD_EARLY = 0.3
 -- hit inside it with room to spare either way
 local PING_MARGIN = 0.08
 local PARRY_TIME = 0.18
+-- how long the feint key is down once the game allows it, and how far behind it the parry goes
+local FEINT_PRESS = 0.05
+local FEINT_GAP = 0.01
+local PARRY_AGAIN = 0.045
+local MOUSE = { MouseButton1 = 0, MouseButton2 = 1, MouseButton3 = 2 }
 local SKILL_KEYS = {
 	Enum.KeyCode.One,
 	Enum.KeyCode.Two,
@@ -6109,6 +6116,24 @@ local function press(code)
 
 	return function()
 		VirtualInputManager:SendKeyEvent(false, code, false, game)
+	end
+end
+
+-- the same for a mouse button, numbered from 0
+local function pressMouse(button)
+	local method = Engine.settings.inputMethod
+	local inFront = not isrbxactive or isrbxactive()
+	if button == 1 and method ~= "VirtualInputManager" and inFront and mouse2press and mouse2release then
+		mouse2press()
+
+		return mouse2release
+	end
+
+	local at = UserInputService:GetMouseLocation()
+	VirtualInputManager:SendMouseButtonEvent(at.X, at.Y, button, true, game, 0)
+
+	return function()
+		VirtualInputManager:SendMouseButtonEvent(at.X, at.Y, button, false, game, 0)
 	end
 end
 
@@ -6187,6 +6212,62 @@ function Engine.send(action)
 	task.delay(0.03, pcall, release)
 
 	return true
+end
+
+-- presses the game's feint key for `seconds`, to cancel your own swing
+function Engine.feint(seconds)
+	local name = Rules.setting("Feint") or "MouseButton2"
+	local button = MOUSE[name]
+	local code = not button and keyCode(name)
+	if not button and not code then
+		return false
+	end
+	-- already held down, so the game feints by itself
+	if button and UserInputService:IsMouseButtonPressed(Enum.UserInputType[name]) then
+		return true
+	end
+
+	-- the input blocking would swallow a feint on the mouse
+	setHolding(false)
+	local ok, release
+	if button then
+		ok, release = pcall(pressMouse, button)
+	else
+		ok, release = pcall(press, code)
+	end
+	if not ok then
+		return false
+	end
+
+	task.delay(seconds, function()
+		pcall(release)
+		if Engine.settings.holdInputs and os.clock() < holdUntil then
+			setHolding(true)
+		end
+	end)
+
+	return true
+end
+
+-- A parry sent right as your swing ends can still get there too soon. The game just ignores it then,
+-- so it's sent again for as long as one could get there before the hit
+local function keepParrying(hitAt)
+	task.delay(PARRY_AGAIN, function()
+		local character = LocalPlayer.Character
+		local code = keyCode(Engine.settings.keys.Parry or "")
+		if not code or not character or character:FindFirstChild("Blocking") then
+			return
+		end
+		if os.clock() + Engine.ping() > hitAt then
+			return
+		end
+
+		local ok, release = pcall(press, code)
+		if ok then
+			task.delay(0.03, pcall, release)
+			keepParrying(hitAt)
+		end
+	end)
 end
 
 local function samplePing()
@@ -6403,6 +6484,34 @@ local function dodgesInstead(w, marker, position, now)
 		and not Reactions.dodgeFails(w.attempt.id)
 end
 
+-- Your own swing is in the way. Feints it if it won't be over in time, and returns whether to
+-- send the parry now
+local function cancelsSwing(w, marker, position, now)
+	if w.parryAt then
+		return now >= w.parryAt
+	end
+
+	local left = (marker.t - position) / w.speed
+	local ping = Engine.ping()
+	local swingLeft = Ready.swingLeft(now)
+	-- over by the time the parry gets there
+	if swingLeft <= ping then
+		w.parryAt = now
+
+		return true
+	end
+	if not Engine.settings.feintToParry or swingLeft <= left - w.latest then
+		return false
+	end
+	local wait = Ready.feintIn(LocalPlayer.Character, now, ping)
+	if not wait or wait > left + 0.01 or not Engine.feint(wait - ping + FEINT_PRESS) then
+		return false
+	end
+	w.parryAt = now + wait - ping + FEINT_GAP
+
+	return false
+end
+
 -- returns whether that marker is done with. While a press could still count in time, one that
 -- can't be made yet is tried again on the next frame
 local function fire(w, marker, position, now)
@@ -6422,12 +6531,14 @@ local function fire(w, marker, position, now)
 		ok = not reason
 		if reason == "cooldown" and marker.action == "Parry" and dodgesInstead(w, marker, position, now) then
 			action, ok = "Dash", true
+		elseif reason == "swinging" then
+			ok = cancelsSwing(w, marker, position, now)
 		end
 	end
 	if not ok then
 		attempt.reason = reason
 		attempt.distance = distanceTo(w.model)
-		if position < marker.t - w.latest * w.speed then
+		if position < marker.t - w.latest * w.speed or w.parryAt and now < w.parryAt then
 			return false
 		end
 		unhold(w)
@@ -6442,6 +6553,9 @@ local function fire(w, marker, position, now)
 	if sent and action == "Parry" then
 		Engine.hold(Engine.settings.holdTime)
 		Engine.expect(w)
+		if w.parryAt then
+			keepParrying(now + (marker.t - position) / w.speed)
+		end
 	end
 
 	return true
@@ -6643,7 +6757,7 @@ local function onOwnPlayed(model, track, id)
 		parrySeen = true
 		parryAt = os.clock()
 	elseif Sources.groupOf(id) == Sources.SWINGS then
-		Ready.swung(track)
+		Ready.swung(track, model)
 	end
 
 	if HitboxView.enabled and HitboxView.mine then
@@ -9424,7 +9538,14 @@ __modules["Features/AutoReact/Ready"] = function()
 -- swing, using a skill, or for about a second after a parry that met nothing
 local Ready = {}
 
+-- only used when the game's own "attacking" state can't be found
 local SWING_TIME = 0.4
+-- a swing's attack state lasts about this long unless it's feinted or cut short
+local ATTACK_TIME = 0.65
+local LONGEST_SWING = 1
+-- a feint counts for about this long once the game opens it, 0.19 s into a katana swing
+local FEINT_OPEN = 0.16
+local FEINT_DELAY = 0.19
 local COOLDOWN = 0.97
 -- a parry that stops something is over sooner than this, and has no cooldown
 local WORKED = 0.3
@@ -9445,31 +9566,88 @@ local NO_DASH = {
 	{ "PauseCharacter", "disabled" },
 }
 
+-- the attacking state has a scrambled name that changes every server, so it's told apart from these
+local OTHER_STATES = {
+	Blocking = true,
+	Running = true,
+	ClientRunning = true,
+	M1 = true,
+	S = true,
+}
+
 local blockedAt = 0
 local readyAt = 0
 local swing
 local swingAt = 0
+local attacking
+local feintAt
+local feintDelay = FEINT_DELAY
 
 function Ready.watch(trove, character)
 	readyAt = 0
-	swing = nil
+	swing, attacking, feintAt = nil, nil, nil
 
 	trove:Connect(character.ChildAdded, function(child)
 		if child.Name == "Blocking" then
 			blockedAt = os.clock()
 			readyAt = blockedAt + COOLDOWN
+		elseif child.Name == "feintTrigger" then
+			feintAt = os.clock()
+			-- slower weapons open it later
+			if swing and swing.IsPlaying then
+				feintDelay = feintAt - swingAt
+			end
 		end
 	end)
 	trove:Connect(character.ChildRemoved, function(child)
 		if child.Name == "Blocking" and os.clock() - blockedAt < WORKED then
 			readyAt = 0
+		elseif child.Name == "feintTrigger" then
+			feintAt = nil
 		end
 	end)
 end
 
-function Ready.swung(track)
+local function attackState(character)
+	local states = character and character:FindFirstChild("States")
+	for _, state in states and states:GetChildren() or {} do
+		if state:IsA("BoolValue") and state.Value and not OTHER_STATES[state.Name] then
+			return state
+		end
+	end
+
+	return nil
+end
+
+function Ready.swung(track, character)
 	swing = track
 	swingAt = os.clock()
+	attacking = attackState(character)
+end
+
+-- seconds until your own swing lets you parry, or 0
+function Ready.swingLeft(now)
+	if not swing or now > swingAt + LONGEST_SWING then
+		return 0
+	elseif attacking then
+		return attacking.Value and math.max(swingAt + ATTACK_TIME - now, 0.01) or 0
+	end
+
+	return swing.IsPlaying and math.max(swingAt + SWING_TIME - now, 0) or 0
+end
+
+-- seconds until a feint pressed now would end your swing, or nil if it wouldn't. One pressed
+-- before the game allows it counts as soon as it does, if the button is still down
+function Ready.feintIn(character, now, ping)
+	if Ready.swingLeft(now) == 0 or character:FindFirstChild("FeintCD") then
+		return nil
+	elseif feintAt then
+		return now - feintAt + ping <= FEINT_OPEN and ping or nil
+	end
+
+	local wait = swingAt + feintDelay - now
+
+	return wait > 0 and wait + ping or nil
 end
 
 local function stateIn(character, states)
@@ -9503,7 +9681,7 @@ function Ready.busy(character, now)
 	if state then
 		return state
 	end
-	if swing and swing.IsPlaying and now < swingAt + SWING_TIME then
+	if Ready.swingLeft(now) > 0 then
 		return "swinging"
 	end
 
@@ -9516,6 +9694,9 @@ end
 __modules["Features/AutoReact/Rules"] = function()
 local Config = require("Config")
 local Path = require("Util/Path")
+local Services = require("Util/Services")
+
+local LocalPlayer = Services.Players.LocalPlayer
 
 -- The game's own rules on who can hurt whom, so no parry is spent on an attack that can't count
 local Rules = {}
@@ -9527,6 +9708,15 @@ function Rules.load()
 	local ok, functions = pcall(require, module)
 
 	shared = ok and type(functions) == "table" and functions or nil
+end
+
+-- one of the game's own settings, like the key you feint with
+function Rules.setting(name)
+	local ok, value = pcall(function()
+		return shared.GetSetting(LocalPlayer, name)
+	end)
+
+	return ok and type(value) == "string" and value or nil
 end
 
 function Rules.canHit(attacker, me)
@@ -10058,6 +10248,16 @@ local function buildConditions(Tab, settings)
 		Default = settings.dodgeOnCooldown,
 		Callback = function(value)
 			settings.dodgeOnCooldown = value
+		end,
+	})
+
+	When:AddToggle({
+		Text = "Feint my swing to parry",
+		Description = "Cancels your own M1 when it's in the way of a parry, using your feint key from the game's settings.",
+		Flag = "ReactFeintToParry",
+		Default = settings.feintToParry,
+		Callback = function(value)
+			settings.feintToParry = value
 		end,
 	})
 end
@@ -18582,7 +18782,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "9af32ff"
+	Id = "f88da24"
 }
 end
 

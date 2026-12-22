@@ -181,6 +181,16 @@ local function buildConditions(Tab, settings)
 			settings.dodgeOnCooldown = value
 		end,
 	})
+
+	When:AddToggle({
+		Text = "Feint my swing to parry",
+		Description = "Cancels your own M1 when it's in the way of a parry, using your feint key from the game's settings.",
+		Flag = "ReactFeintToParry",
+		Default = settings.feintToParry,
+		Callback = function(value)
+			settings.feintToParry = value
+		end,
+	})
 end
 
 local function buildTiming(Tab, settings, trove)

@@ -2,7 +2,14 @@
 -- swing, using a skill, or for about a second after a parry that met nothing
 local Ready = {}
 
+-- only used when the game's own "attacking" state can't be found
 local SWING_TIME = 0.4
+-- a swing's attack state lasts about this long unless it's feinted or cut short
+local ATTACK_TIME = 0.65
+local LONGEST_SWING = 1
+-- a feint counts for about this long once the game opens it, 0.19 s into a katana swing
+local FEINT_OPEN = 0.16
+local FEINT_DELAY = 0.19
 local COOLDOWN = 0.97
 -- a parry that stops something is over sooner than this, and has no cooldown
 local WORKED = 0.3
@@ -23,31 +30,88 @@ local NO_DASH = {
 	{ "PauseCharacter", "disabled" },
 }
 
+-- the attacking state has a scrambled name that changes every server, so it's told apart from these
+local OTHER_STATES = {
+	Blocking = true,
+	Running = true,
+	ClientRunning = true,
+	M1 = true,
+	S = true,
+}
+
 local blockedAt = 0
 local readyAt = 0
 local swing
 local swingAt = 0
+local attacking
+local feintAt
+local feintDelay = FEINT_DELAY
 
 function Ready.watch(trove, character)
 	readyAt = 0
-	swing = nil
+	swing, attacking, feintAt = nil, nil, nil
 
 	trove:Connect(character.ChildAdded, function(child)
 		if child.Name == "Blocking" then
 			blockedAt = os.clock()
 			readyAt = blockedAt + COOLDOWN
+		elseif child.Name == "feintTrigger" then
+			feintAt = os.clock()
+			-- slower weapons open it later
+			if swing and swing.IsPlaying then
+				feintDelay = feintAt - swingAt
+			end
 		end
 	end)
 	trove:Connect(character.ChildRemoved, function(child)
 		if child.Name == "Blocking" and os.clock() - blockedAt < WORKED then
 			readyAt = 0
+		elseif child.Name == "feintTrigger" then
+			feintAt = nil
 		end
 	end)
 end
 
-function Ready.swung(track)
+local function attackState(character)
+	local states = character and character:FindFirstChild("States")
+	for _, state in states and states:GetChildren() or {} do
+		if state:IsA("BoolValue") and state.Value and not OTHER_STATES[state.Name] then
+			return state
+		end
+	end
+
+	return nil
+end
+
+function Ready.swung(track, character)
 	swing = track
 	swingAt = os.clock()
+	attacking = attackState(character)
+end
+
+-- seconds until your own swing lets you parry, or 0
+function Ready.swingLeft(now)
+	if not swing or now > swingAt + LONGEST_SWING then
+		return 0
+	elseif attacking then
+		return attacking.Value and math.max(swingAt + ATTACK_TIME - now, 0.01) or 0
+	end
+
+	return swing.IsPlaying and math.max(swingAt + SWING_TIME - now, 0) or 0
+end
+
+-- seconds until a feint pressed now would end your swing, or nil if it wouldn't. One pressed
+-- before the game allows it counts as soon as it does, if the button is still down
+function Ready.feintIn(character, now, ping)
+	if Ready.swingLeft(now) == 0 or character:FindFirstChild("FeintCD") then
+		return nil
+	elseif feintAt then
+		return now - feintAt + ping <= FEINT_OPEN and ping or nil
+	end
+
+	local wait = swingAt + feintDelay - now
+
+	return wait > 0 and wait + ping or nil
 end
 
 local function stateIn(character, states)
@@ -81,7 +145,7 @@ function Ready.busy(character, now)
 	if state then
 		return state
 	end
-	if swing and swing.IsPlaying and now < swingAt + SWING_TIME then
+	if Ready.swingLeft(now) > 0 then
 		return "swinging"
 	end
 
