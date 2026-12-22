@@ -30,6 +30,7 @@ return {
 		Questions = "HUD_Stay_Inset.Notifications.Questions",
 		MoneyMenu = "HUD_Stay_IgnoreInset.Menus.Skilltree",
 		Stations = "Thrown",
+		Gourd = "BreathTraining",
 	},
 
 	AutoReact = {

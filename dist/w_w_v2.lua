@@ -1,4 +1,4 @@
--- w_w v2 build 713ddd1, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 6d7b6c2, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,11 +23,11 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.8.3",
+		Version = "2.8.4",
 		Date = "2026-12-22",
 		Changes = {
-			"New Results tab in the preview: every parry, block and hit with its hit time, your press timing, ping and distance. Click one to jump to that moment",
-			"The blocked notice now says when the press was too late for your ping, or when the game never started a parry"
+			"New Play the gourd minigame switch in Auto farm: hits the gourd notes and does the mashing for you",
+			"Keep training now plays the gourd too when you stand at the gourd pile"
 		}
 	}
 }
@@ -66,6 +66,7 @@ return {
 		Questions = "HUD_Stay_Inset.Notifications.Questions",
 		MoneyMenu = "HUD_Stay_IgnoreInset.Menus.Skilltree",
 		Stations = "Thrown",
+		Gourd = "BreathTraining",
 	},
 
 	AutoReact = {
@@ -4470,6 +4471,102 @@ end
 return Fish
 end
 
+__modules["Features/AutoFarm/Gourd"] = function()
+local Services = require("Util/Services")
+local Press = require("Features/AutoFarm/Press")
+
+local RunService = Services.RunService
+
+-- D-pad keys: the game's own gourd binding takes them, so the character doesn't walk
+local KEYS = {
+	Top = Enum.KeyCode.DPadUp,
+	Left = Enum.KeyCode.DPadLeft,
+	Bottom = Enum.KeyCode.DPadDown,
+	Right = Enum.KeyCode.DPadRight
+}
+
+-- the game calls a note great above 0.95, good above 0.85, and takes it away at 1
+local HIT_AT = 0.952
+local GOOD_AT = 0.87
+
+-- a note's place along the game's curve is x = -(1.533 u^2 + 4.2 u), u being the flight left
+local CURVE_A = 1.533
+local CURVE_B = 4.2
+
+local MASH_GAP = 0.07
+local MASH_JITTER = 0.05
+local MASH_LIMIT = 100
+
+local Gourd = {}
+
+function Gourd.progress(x)
+	return 1 - (math.sqrt(CURVE_B ^ 2 - 4 * CURVE_A * x) - CURVE_B) / (2 * CURVE_A)
+end
+
+local function hitNotes(page, pressed, seen)
+	for name, code in KEYS do
+		local arrow = page:FindFirstChild(name)
+		for _, note in arrow and arrow:GetChildren() or {} do
+			if note.Name ~= "Hit" or pressed[note] then
+				continue
+			end
+
+			local progress = Gourd.progress(note.Position.X.Scale)
+			local step = progress - (seen[note] or progress)
+			seen[note] = progress
+
+			-- at a very low frame rate the next frame may be too late, so a good beats nothing
+			if progress >= HIT_AT or (progress >= GOOD_AT and progress + step * 1.25 >= 1) then
+				pressed[note] = true
+				Press.down(code)
+			end
+		end
+	end
+end
+
+-- the game hides the arrows when the mashing starts
+local function mashing(page)
+	local mash = page:FindFirstChild("Mash")
+	local arrow = page:FindFirstChild("Top")
+
+	return mash and mash.Visible and not (arrow and arrow.Visible) and mash
+end
+
+function Gourd.play(page, wanted)
+	local pressed, seen = {}, {}
+	local mashes, nextMash = 0, 0
+	local done = false
+
+	while page.Parent and wanted() do
+		Press.lift()
+
+		local mash = mashing(page)
+		if mash then
+			local inner = mash:FindFirstChild("Inner")
+			done = not inner or not inner.Visible
+			if done or mashes >= MASH_LIMIT then
+				break
+			end
+			if os.clock() >= nextMash then
+				Press.down(KEYS.Top)
+				mashes += 1
+				nextMash = os.clock() + MASH_GAP + math.random() * MASH_JITTER
+			end
+		else
+			hitNotes(page, pressed, seen)
+		end
+
+		RunService.Heartbeat:Wait()
+	end
+
+	Press.lift()
+
+	return done
+end
+
+return Gourd
+end
+
 __modules["Features/AutoFarm/Minigames"] = function()
 local Services = require("Util/Services")
 local Pages = require("Features/AutoFarm/Pages")
@@ -4631,6 +4728,14 @@ function Pages.folder()
 	return folder
 end
 
+-- the server sends the gourd game as its own ScreenGui and removes it afterwards
+function Pages.gourd()
+	local gui = playerGui()
+	local page = gui and gui:FindFirstChild(Config.AutoFarm.Gourd)
+
+	return page and page:FindFirstChild("Mash") and page:FindFirstChild("Top") and page or nil
+end
+
 function Pages.isOpen(page)
 	return page ~= nil and page.Parent ~= nil and page.Visible
 end
@@ -4774,6 +4879,7 @@ local Press = {
 local guarded = false
 local holding = false
 local mouseAt = nil
+local tapped = {}
 
 local function sendKey(down, code)
 	pcall(VirtualInputManager.SendKeyEvent, VirtualInputManager, down, code, false, game)
@@ -4805,6 +4911,19 @@ function Press.hold(value)
 		holding = value
 		sendKey(value, HOLD_KEY)
 	end
+end
+
+-- a key held until the next lift
+function Press.down(code)
+	tapped[code] = true
+	sendKey(true, code)
+end
+
+function Press.lift()
+	for code in tapped do
+		sendKey(false, code)
+	end
+	table.clear(tapped)
 end
 
 function Press.tap()
@@ -4905,6 +5024,7 @@ function Press.prompt(prompt)
 end
 
 function Press.release()
+	Press.lift()
 	Press.hold(false)
 	Press.guard(false)
 	if mouseAt then
@@ -5181,6 +5301,7 @@ local Services = require("Util/Services")
 local Pages = require("Features/AutoFarm/Pages")
 local Press = require("Features/AutoFarm/Press")
 local Minigames = require("Features/AutoFarm/Minigames")
+local Gourd = require("Features/AutoFarm/Gourd")
 local Question = require("Features/AutoFarm/Question")
 local Train = require("Features/AutoFarm/Train")
 local Fish = require("Features/AutoFarm/Fish")
@@ -5198,14 +5319,20 @@ local AutoFarm = {
 
 local settings = {
 	playBar = false,
+	playGourd = false,
 	playFishing = false,
 	stopHit = true
 }
 
 local lastHealth
+local lastGourd
 
 local function wantsBar()
 	return settings.playBar or Train.enabled
+end
+
+local function wantsGourd()
+	return settings.playGourd or Train.enabled
 end
 
 local function wantsFishing()
@@ -5234,7 +5361,25 @@ local function checkHealth()
 	end
 end
 
+-- once per screen: the game takes it away a moment after the round ends
+local function playGourd()
+	local page = wantsGourd() and Pages.gourd()
+	if not page or page == lastGourd then
+		return
+	end
+
+	if Gourd.play(page, wantsGourd) and Train.enabled then
+		Train.rounds += 1
+	end
+	if wantsGourd() then
+		lastGourd = page
+	end
+	Train.touch()
+end
+
 local function playOpenPages()
+	playGourd()
+
 	local page = wantsBar() and Pages.open("KeepBarOverLine")
 	if page then
 		if Minigames.playBar(page, wantsBar) and Train.enabled then
@@ -5313,6 +5458,16 @@ local function buildTraining(Tab, ctx)
 		Default = settings.playBar,
 		Callback = function(value)
 			settings.playBar = value
+		end,
+	})
+
+	Training:AddToggle({
+		Text = "Play the gourd minigame",
+		Description = "Hits the gourd notes and does the mashing for you whenever the game shows them.",
+		Flag = "FarmGourd",
+		Default = settings.playGourd,
+		Callback = function(value)
+			settings.playGourd = value
 		end,
 	})
 
@@ -17388,7 +17543,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "713ddd1"
+	Id = "6d7b6c2"
 }
 end
 

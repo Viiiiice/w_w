@@ -27,6 +27,7 @@ local Press = {
 local guarded = false
 local holding = false
 local mouseAt = nil
+local tapped = {}
 
 local function sendKey(down, code)
 	pcall(VirtualInputManager.SendKeyEvent, VirtualInputManager, down, code, false, game)
@@ -58,6 +59,19 @@ function Press.hold(value)
 		holding = value
 		sendKey(value, HOLD_KEY)
 	end
+end
+
+-- a key held until the next lift
+function Press.down(code)
+	tapped[code] = true
+	sendKey(true, code)
+end
+
+function Press.lift()
+	for code in tapped do
+		sendKey(false, code)
+	end
+	table.clear(tapped)
 end
 
 function Press.tap()
@@ -158,6 +172,7 @@ function Press.prompt(prompt)
 end
 
 function Press.release()
+	Press.lift()
 	Press.hold(false)
 	Press.guard(false)
 	if mouseAt then

@@ -28,6 +28,14 @@ function Pages.folder()
 	return folder
 end
 
+-- the server sends the gourd game as its own ScreenGui and removes it afterwards
+function Pages.gourd()
+	local gui = playerGui()
+	local page = gui and gui:FindFirstChild(Config.AutoFarm.Gourd)
+
+	return page and page:FindFirstChild("Mash") and page:FindFirstChild("Top") and page or nil
+end
+
 function Pages.isOpen(page)
 	return page ~= nil and page.Parent ~= nil and page.Visible
 end

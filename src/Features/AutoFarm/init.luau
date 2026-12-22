@@ -2,6 +2,7 @@ local Services = require("Util/Services")
 local Pages = require("Features/AutoFarm/Pages")
 local Press = require("Features/AutoFarm/Press")
 local Minigames = require("Features/AutoFarm/Minigames")
+local Gourd = require("Features/AutoFarm/Gourd")
 local Question = require("Features/AutoFarm/Question")
 local Train = require("Features/AutoFarm/Train")
 local Fish = require("Features/AutoFarm/Fish")
@@ -19,14 +20,20 @@ local AutoFarm = {
 
 local settings = {
 	playBar = false,
+	playGourd = false,
 	playFishing = false,
 	stopHit = true
 }
 
 local lastHealth
+local lastGourd
 
 local function wantsBar()
 	return settings.playBar or Train.enabled
+end
+
+local function wantsGourd()
+	return settings.playGourd or Train.enabled
 end
 
 local function wantsFishing()
@@ -55,7 +62,25 @@ local function checkHealth()
 	end
 end
 
+-- once per screen: the game takes it away a moment after the round ends
+local function playGourd()
+	local page = wantsGourd() and Pages.gourd()
+	if not page or page == lastGourd then
+		return
+	end
+
+	if Gourd.play(page, wantsGourd) and Train.enabled then
+		Train.rounds += 1
+	end
+	if wantsGourd() then
+		lastGourd = page
+	end
+	Train.touch()
+end
+
 local function playOpenPages()
+	playGourd()
+
 	local page = wantsBar() and Pages.open("KeepBarOverLine")
 	if page then
 		if Minigames.playBar(page, wantsBar) and Train.enabled then
@@ -134,6 +159,16 @@ local function buildTraining(Tab, ctx)
 		Default = settings.playBar,
 		Callback = function(value)
 			settings.playBar = value
+		end,
+	})
+
+	Training:AddToggle({
+		Text = "Play the gourd minigame",
+		Description = "Hits the gourd notes and does the mashing for you whenever the game shows them.",
+		Flag = "FarmGourd",
+		Default = settings.playGourd,
+		Callback = function(value)
+			settings.playGourd = value
 		end,
 	})
 
