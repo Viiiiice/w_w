@@ -10,6 +10,8 @@ local Types = require(script.Parent.Types)
 local Util = require(script.Parent.Util)
 
 local UPDATE_INTERVAL = 0.5
+local EDGE_WIDTH = 200
+local EDGE_HEIGHT = 30
 
 local create = Util.create
 
@@ -116,6 +118,34 @@ function Watermark.new(library: any, options: Types.WatermarkOptions): any
 	end)
 
 	return self
+end
+
+-- Where the user dragged it, or nil while it sits in its default spot.
+function Watermark.getPosition(): Types.WatermarkPosition?
+	if not lastPosition then
+		return nil
+	end
+
+	return {
+		X = -lastPosition.X.Offset,
+		Y = lastPosition.Y.Offset
+	}
+end
+
+function Watermark.setPosition(library: any, position: Types.WatermarkPosition): UDim2
+	local bounds = library:GetGui().AbsoluteSize
+	local x = tonumber(position.X) or 12
+	local y = tonumber(position.Y) or 12
+
+	if bounds.X > 0 and bounds.Y > 0 then
+		x = math.clamp(x, 0, math.max(0, bounds.X - EDGE_WIDTH))
+		y = math.clamp(y, 0, math.max(0, bounds.Y - EDGE_HEIGHT))
+	end
+
+	local spot = UDim2.new(1, -math.round(x), 0, math.round(y))
+	lastPosition = spot
+
+	return spot
 end
 
 function Watermark.SetVisible(self: any, visible: boolean)

@@ -170,7 +170,7 @@ return function(parent: any, holder: Frame, options: Types.KeybindOptions): any
 	end
 
 	library:Connect(button.MouseButton2Click, function()
-		if library.Binding then
+		if library.Binding or options.Modes == false then
 			return
 		end
 

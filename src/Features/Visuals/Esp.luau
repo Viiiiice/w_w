@@ -1,10 +1,10 @@
 local Config = require("Config")
 local Services = require("Util/Services")
 local Path = require("Util/Path")
+local Storage = require("Util/Storage")
 local Sense = require("Packages/Sense")
 local Signal = require("Packages/Signal")
 
-local HttpService = Services.HttpService
 local Players = Services.Players
 local RunService = Services.RunService
 local LocalPlayer = Players.LocalPlayer
@@ -74,7 +74,6 @@ local enabledTrove
 local folder
 local pending = {}
 local elapsed = 0
-local namesQueued = false
 
 local function create(class, props)
 	local inst = Instance.new(class)
@@ -167,9 +166,7 @@ local function wanted(model)
 end
 
 local function namesPath()
-	local key = game.GameId ~= 0 and game.GameId or game.PlaceId
-
-	return string.format("%s/%d.json", Config.Visuals.NpcFolder, key)
+	return string.format("%s/%d.json", Config.Visuals.NpcFolder, Storage.gameKey())
 end
 
 function Esp.npcList()
@@ -187,47 +184,22 @@ function Esp.npcList()
 	return list
 end
 
-local function saveNames()
-	if namesQueued or not writefile then
-		return
+local function sortedNames()
+	local list = {}
+	for name in Esp.npcNames do
+		table.insert(list, name)
 	end
+	table.sort(list)
 
-	namesQueued = true
-	task.delay(2, function()
-		namesQueued = false
-		local folderPath = Config.Visuals.NpcFolder
-		if makefolder and not (isfolder and isfolder(folderPath)) then
-			pcall(makefolder, Config.RootFolder)
-			pcall(makefolder, folderPath)
-		end
+	return list
+end
 
-		local list = {}
-		for name in Esp.npcNames do
-			table.insert(list, name)
-		end
-		table.sort(list)
-		local ok, encoded = pcall(HttpService.JSONEncode, HttpService, list)
-		if ok then
-			pcall(writefile, namesPath(), encoded)
-		end
-	end)
+local function saveNames()
+	Storage.queue(namesPath(), 2, sortedNames)
 end
 
 local function loadNames()
-	if not (readfile and isfile) then
-		return
-	end
-
-	local ok, data = pcall(function()
-		local file = namesPath()
-
-		return isfile(file) and HttpService:JSONDecode(readfile(file)) or nil
-	end)
-	if not ok or type(data) ~= "table" then
-		return
-	end
-
-	for _, name in ipairs(data) do
+	for _, name in ipairs(Storage.readJson(namesPath()) or {}) do
 		if type(name) == "string" and name ~= "" then
 			Esp.npcNames[name] = true
 		end
@@ -498,6 +470,11 @@ local function addEntry(model)
 	if entry.postureValue then
 		entryTrove:Connect(entry.postureValue.Changed, function()
 			updatePosture(entry)
+		end)
+	end
+	for _, attribute in { "Race", "Team" } do
+		entryTrove:Connect(model:GetAttributeChangedSignal(attribute), function()
+			style(entry)
 		end)
 	end
 	entryTrove:Connect(model.AncestryChanged, function(_, parent)

@@ -1,4 +1,4 @@
--- w_w v2 build 706318c, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 6f84fe0, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -22,6 +22,23 @@ end
 
 __modules["Changelog"] = function()
 return {
+	{
+		Version = "2.3.0",
+		Date = "2026-12-21",
+		Changes = {
+			"New Reactions tab: Learn from damage, Guess from motion and Saved reactions, with a search and a filter by where the timing came from",
+			"Auto react is grouped into When to react, Timing, Attack blocking, Keys, Hitboxes and Hitbox view",
+			"Animations: the list and its search sit together, with Logging and Export on their own",
+			"Home shows a live status, the game's name and the menu key you actually use",
+			"New tab icons: house, shield, stopwatch, film strip and an eye for Visuals",
+			"Reactions, logged animations and NPC names are saved right away when you teleport or unload",
+			"Parry and Dash keys accept lowercase and numbers, and a typo keeps the old key",
+			"The menu key can't be cleared anymore, so you can't lock yourself out",
+			"Configs remember where you dragged the watermark, and autoload only takes a config that exists",
+			"Dropdowns open upwards near the bottom of the screen and say when they're empty",
+			"Unloading stops an animation you were playing on yourself"
+		}
+	},
 	{
 		Version = "2.2.5",
 		Date = "2026-12-20",
@@ -274,6 +291,7 @@ end
 
 __modules["Features/AnimationLogger/Exporter"] = function()
 local Config = require("Config")
+local Storage = require("Util/Storage")
 
 local Exporter = {}
 
@@ -289,21 +307,12 @@ function Exporter.toText(entries)
 end
 
 function Exporter.save(entries)
-	if not writefile then
-		return false, "writefile is not available"
-	end
-
-	local folder = Config.AnimationLogger.SaveFolder
-	if makefolder and not (isfolder and isfolder(folder)) then
-		pcall(makefolder, folder)
-	end
-
-	local path = string.format("%s/%d_%s.txt", folder, game.PlaceId, os.date("%Y%m%d_%H%M%S"))
-	local ok, err = pcall(writefile, path, Exporter.toText(entries))
+	local path = string.format("%s/%d_%s.txt", Config.AnimationLogger.SaveFolder, game.PlaceId, os.date("%Y%m%d_%H%M%S"))
+	local ok, err = Storage.write(path, Exporter.toText(entries))
 	if not ok then
-		return false, tostring(err)
+		return false, err
 	end
-	
+
 	return true, path
 end
 
@@ -311,11 +320,9 @@ return Exporter
 end
 
 __modules["Features/AnimationLogger/Logger"] = function()
-local Services = require("Util/Services")
 local Config = require("Config")
+local Storage = require("Util/Storage")
 local Signal = require("Packages/Signal")
-
-local HttpService = Services.HttpService
 
 local Logger = {
 	paused = false,
@@ -329,14 +336,10 @@ local Logger = {
 	Loaded = Signal.new(),
 }
 
-local saveQueued = false
-
-local function gameKey()
-	return game.GameId ~= 0 and game.GameId or game.PlaceId
-end
+local loaded = false
 
 local function path(id)
-	return string.format("%s/%d.json", Config.AnimationLogger.SaveFolder, id or gameKey())
+	return string.format("%s/%d.json", Config.AnimationLogger.SaveFolder, id or Storage.gameKey())
 end
 
 local GENERIC_NAMES = { [""] = true, Animation = true, AnimationTrack = true }
@@ -345,27 +348,19 @@ local function cleanId(raw)
 	return tostring(raw):match("%d+")
 end
 
-function Logger.save()
-	if saveQueued or not writefile then
-		return
+local function names()
+	local out = {}
+	for id, e in pairs(Logger.entries) do
+		out[id] = e.name
 	end
-	saveQueued = true
-	task.delay(2, function()
-		saveQueued = false
-		local folder = Config.AnimationLogger.SaveFolder
-		if makefolder and not (isfolder and isfolder(folder)) then
-			pcall(makefolder, Config.RootFolder)
-			pcall(makefolder, folder)
-		end
-		local out = {}
-		for id, e in pairs(Logger.entries) do
-			out[id] = e.name
-		end
-		local ok, encoded = pcall(HttpService.JSONEncode, HttpService, out)
-		if ok then
-			pcall(writefile, path(), encoded)
-		end
-	end)
+
+	return out
+end
+
+function Logger.save()
+	if loaded then
+		Storage.queue(path(), 2, names)
+	end
 end
 
 local function add(id, name)
@@ -406,24 +401,14 @@ function Logger.seed(ids)
 end
 
 function Logger.load()
-	if not (readfile and isfile) then
+	if loaded then
 		return 0
 	end
-	local ok, raw = pcall(function()
-		for _, file in ipairs({ path(), path(game.PlaceId) }) do
-			if isfile(file) then
-				return readfile(file)
-			end
-		end
-	end)
-	if not ok or not raw then
-		return 0
-	end
-	local decoded, data = pcall(HttpService.JSONDecode, HttpService, raw)
-	if not decoded or type(data) ~= "table" then
-		return 0
-	end
-	return Logger.seed(data)
+	loaded = true
+
+	local data = Storage.readJson(path(), path(game.PlaceId))
+
+	return data and Logger.seed(data) or 0
 end
 
 function Logger.log(rawId, name, owner)
@@ -3202,6 +3187,7 @@ local Services = require("Util/Services")
 local Clipboard = require("Util/Clipboard")
 local LazyDropdown = require("Util/LazyDropdown")
 local ConfirmButton = require("Util/ConfirmButton")
+local Shorten = require("Util/Shorten")
 local Config = require("Config")
 local Logger = require("Features/AnimationLogger/Logger")
 local Scanner = require("Features/AnimationLogger/Scanner")
@@ -3209,19 +3195,87 @@ local Preview = require("Features/AnimationLogger/Preview")
 local Exporter = require("Features/AnimationLogger/Exporter")
 local Tracker = require("Features/AnimationLogger/Tracker")
 local PreviewWindow = require("Features/AnimationLogger/PreviewWindow")
-local Motion = require("Features/AutoReact/Motion")
-local Reactions = require("Features/AutoReact/Reactions")
 
 local LocalPlayer = Services.Players.LocalPlayer
 
+local MAX_LINE = 38
+
 local AnimationLogger = {
 	Title = "Animations",
-	Icon = "eye",
+	Icon = "film",
 	IgnoreOptions = { "Search", "AnimList" },
 }
 
 local function label(entry)
 	return string.format("%s [%s]", entry.name, entry.id)
+end
+
+local function buildLogging(Tab, state, notify)
+	local Logging = Tab:AddGroupbox({ Name = "Logging", Side = "Right" })
+
+	Logging:AddToggle({
+		Text = "Pause logging",
+		Flag = "Paused",
+		Default = false,
+		Callback = function(value)
+			Logger.paused = value
+			state.summaryDirty = true
+		end,
+	})
+
+	Logging:AddToggle({
+		Text = "Skip looped animations",
+		Flag = "SkipLooped",
+		Default = Tracker.skipLooped,
+		Callback = function(value)
+			Tracker.skipLooped = value
+		end,
+	})
+
+	Logging:AddToggle({
+		Text = "Notify on new animation",
+		Flag = "NotifyNew",
+		Default = false,
+		Callback = function(value)
+			state.notify = value
+		end,
+	})
+
+	Logging:AddButton({
+		Text = "Scan game",
+		Callback = function()
+			local found = Scanner.scan()
+			notify("Scan finished", string.format("%d new animation(s) found", found))
+		end,
+	})
+
+	ConfirmButton(Logging, "Clear log", Logger.clear)
+end
+
+local function buildExport(Tab, currentList, notify)
+	local Export = Tab:AddGroupbox({ Name = "Export", Side = "Right" })
+
+	Export:AddLabel({
+		Text = "Uses the search and filter from the list.",
+		Wrap = true
+	})
+
+	Export:AddButton({
+		Text = "Copy all shown",
+		Callback = function()
+			local shown = currentList()
+			local ok = Clipboard.copy(Exporter.toText(shown))
+			notify(ok and "Copied" or "Clipboard unavailable", string.format("%d animation(s)", #shown))
+		end,
+	})
+
+	Export:AddButton({
+		Text = "Save to file",
+		Callback = function()
+			local ok, result = Exporter.save(currentList())
+			notify(ok and "Saved" or "Save failed", result)
+		end,
+	})
 end
 
 function AnimationLogger.build(Tab, ctx)
@@ -3257,9 +3311,12 @@ function AnimationLogger.build(Tab, ctx)
 		end
 	end
 
-	local Filters = Tab:AddGroupbox({ Name = "Filters", Side = "Left" })
+	local Log = Tab:AddGroupbox({ Name = "Logged animations", Side = "Left" })
 
-	Filters:AddTextbox({
+	local summary = Log:AddLabel({ Text = "0 logged" })
+	local status = Log:AddLabel({ Text = "Listening for animations..." })
+
+	Log:AddTextbox({
 		Text = "Search",
 		Flag = "Search",
 		Placeholder = "name, id or player",
@@ -3269,7 +3326,7 @@ function AnimationLogger.build(Tab, ctx)
 		end,
 	})
 
-	Filters:AddToggle({
+	Log:AddToggle({
 		Text = "Only my animations",
 		Flag = "OnlyMe",
 		Default = false,
@@ -3279,41 +3336,8 @@ function AnimationLogger.build(Tab, ctx)
 		end,
 	})
 
-	Filters:AddToggle({
-		Text = "Skip looped animations",
-		Flag = "SkipLooped",
-		Default = Tracker.skipLooped,
-		Callback = function(value)
-			Tracker.skipLooped = value
-		end,
-	})
-
-	Filters:AddToggle({
-		Text = "Pause logging",
-		Flag = "Paused",
-		Default = false,
-		Callback = function(value)
-			Logger.paused = value
-			state.summaryDirty = true
-		end,
-	})
-
-	Filters:AddToggle({
-		Text = "Notify on new animation",
-		Flag = "NotifyNew",
-		Default = false,
-		Callback = function(value)
-			state.notify = value
-		end,
-	})
-
-	local Log = Tab:AddGroupbox({ Name = "Animations", Side = "Right" })
-
-	local summary = Log:AddLabel({ Text = "0 logged" })
-	local status = Log:AddLabel({ Text = "Listening for animations..." })
-
 	local dropdown = Log:AddDropdown({
-		Text = "Logged animations",
+		Text = "Animation",
 		Flag = "AnimList",
 		Options = {},
 		Callback = function(value)
@@ -3330,16 +3354,30 @@ function AnimationLogger.build(Tab, ctx)
 
 	list = LazyDropdown.wrap(dropdown, function()
 		local values, labelToId = {}, {}
+		local current = selected()
+
+		local function add(e)
+			local text = label(e)
+			table.insert(values, text)
+			labelToId[text] = e.id
+		end
+
 		for i, e in ipairs(currentList()) do
 			if i > Config.AnimationLogger.MaxDropdownItems then
 				break
 			end
-			local l = label(e)
-			table.insert(values, l)
-			labelToId[l] = e.id
+			add(e)
+		end
+		if current and not labelToId[label(current)] then
+			add(current)
 		end
 		state.labelToId = labelToId
+
 		return values
+	end, function()
+		local e = selected()
+
+		return e and label(e)
 	end)
 
 	local details = {
@@ -3351,7 +3389,13 @@ function AnimationLogger.build(Tab, ctx)
 
 	local lastSummary, lastDetails
 	local function updateSummary()
-		local counts = string.format("%d logged, %d shown", Logger.count, #currentList())
+		local shown = #currentList()
+		local max = Config.AnimationLogger.MaxDropdownItems
+		local counts = string.format("%d logged, %d shown", Logger.count, shown)
+		if shown > max then
+			counts = string.format("%d logged, %d match, newest %d listed", Logger.count, shown, max)
+		end
+
 		local text = Logger.paused and "Logging is paused." or "Listening for animations..."
 		if counts .. text ~= lastSummary then
 			lastSummary = counts .. text
@@ -3360,24 +3404,24 @@ function AnimationLogger.build(Tab, ctx)
 		end
 	end
 
-	local function short(text, max)
-		if #text > max then
-			return text:sub(1, max - 3) .. "..."
+	local function detailLines()
+		local e = selected()
+		if not e then
+			return { "Nothing selected.", "", "", "" }
 		end
-		return text
+
+		local owners = #e.ownerList > 0 and "Played by: " .. table.concat(e.ownerList, ", ")
+
+		return {
+			Shorten(e.name, MAX_LINE),
+			"ID: " .. e.id,
+			owners and Shorten(owners, MAX_LINE) or "Saved, not played yet",
+			"Times played: " .. e.plays
+		}
 	end
 
 	local function updateDetails()
-		local e = selected()
-		local lines = e
-				and {
-					short(e.name, 34),
-					"ID: " .. e.id,
-					#e.ownerList > 0 and short("Played by: " .. table.concat(e.ownerList, ", "), 34)
-						or "Saved, not played yet",
-					"Times played: " .. e.plays,
-				}
-			or { "Nothing selected.", "", "", "" }
+		local lines = detailLines()
 		local text = table.concat(lines, "\n")
 		if text ~= lastDetails then
 			lastDetails = text
@@ -3398,7 +3442,7 @@ function AnimationLogger.build(Tab, ctx)
 		end
 	end
 
-	local Actions = Tab:AddGroupbox({ Name = "Selected", Side = "Right" })
+	local Actions = Tab:AddGroupbox({ Name = "Selected animation", Side = "Left" })
 
 	Actions:AddButton({
 		Text = "Open preview window",
@@ -3411,6 +3455,18 @@ function AnimationLogger.build(Tab, ctx)
 			end
 		end,
 	})
+
+	Actions:AddButton({
+		Text = "Play on me",
+		Callback = withSelected(function(e)
+			local ok, err = Preview.play(e.id)
+			if not ok then
+				notify("Couldn't play", err)
+			end
+		end),
+	})
+
+	Actions:AddButton({ Text = "Stop playing", Callback = Preview.stop })
 
 	Actions:AddButton({
 		Text = "Copy ID",
@@ -3428,78 +3484,8 @@ function AnimationLogger.build(Tab, ctx)
 		end),
 	})
 
-	Actions:AddButton({
-		Text = "Play on me",
-		Callback = withSelected(function(e)
-			local ok, err = Preview.play(e.id)
-			if not ok then
-				notify("Couldn't play", err)
-			end
-		end),
-	})
-
-	Actions:AddButton({ Text = "Stop", Callback = Preview.stop })
-
-	local Tools = Tab:AddGroupbox({ Name = "Tools", Side = "Left" })
-
-	Tools:AddButton({
-		Text = "Scan game",
-		Callback = function()
-			local found = Scanner.scan()
-			notify("Scan finished", string.format("%d new animation(s) found", found))
-		end,
-	})
-
-	Tools:AddButton({
-		Text = "Copy all shown",
-		Callback = function()
-			local shown = currentList()
-			local ok = Clipboard.copy(Exporter.toText(shown))
-			notify(ok and "Copied" or "Clipboard unavailable", string.format("%d animation(s)", #shown))
-		end,
-	})
-
-	Tools:AddButton({
-		Text = "Save to file",
-		Callback = function()
-			local ok, result = Exporter.save(currentList())
-			notify(ok and "Saved" or "Save failed", result)
-		end,
-	})
-
-	Tools:AddButton({
-		Text = "Guess markers from motion",
-		Callback = function()
-			if Motion.running then
-				notify("Still guessing", "Wait for the current run to finish.")
-				return
-			end
-			notify("Guessing markers", "Reading the motion of logged attacks...")
-			task.spawn(function()
-				local result = Motion.guessLogged()
-				if not result then
-					return
-				end
-				notify(
-					"Motion guesses",
-					string.format(
-						"Added %d guesses (%d parry, %d dodge) out of %d attacks. %d skipped.",
-						result.added,
-						result.Parry,
-						result.Dash,
-						result.checked,
-						result.failed
-					)
-				)
-			end)
-		end,
-	})
-
-	ConfirmButton(Tools, "Remove motion guesses", function()
-		notify("Motion guesses", string.format("Removed %d", Reactions.clearSuggested()))
-	end)
-
-	ConfirmButton(Tools, "Clear log", Logger.clear)
+	buildLogging(Tab, state, notify)
+	buildExport(Tab, currentList, notify)
 
 	trove:Connect(Logger.Added, function(entry)
 		changed()
@@ -3525,6 +3511,7 @@ function AnimationLogger.build(Tab, ctx)
 		state.selectedId = nil
 		state.detailsDirty = true
 		changed()
+		list.rebuild()
 	end)
 
 	trove:Spawn(function()
@@ -3543,7 +3530,14 @@ function AnimationLogger.build(Tab, ctx)
 
 	Logger.load()
 	Tracker.start(trove)
+	trove:Add(Preview.stop)
 	trove:Add(PreviewWindow.destroy)
+end
+
+function AnimationLogger.status()
+	return {
+		string.format("Animations: %d logged%s", Logger.count, Logger.paused and " (paused)" or "")
+	}
 end
 
 return AnimationLogger
@@ -4203,6 +4197,8 @@ function GameMoves.load()
 
 	local folder = Path.find(Config.AutoReact.MoveAnimations)
 	if not moves or not folder then
+		GameMoves.Changed:Fire()
+
 		return false
 	end
 
@@ -4945,27 +4941,20 @@ return Motion
 end
 
 __modules["Features/AutoReact/Reactions"] = function()
-local Services = require("Util/Services")
 local Config = require("Config")
+local Storage = require("Util/Storage")
 local Signal = require("Packages/Signal")
-
-local HttpService = Services.HttpService
 
 local Reactions = {
 	ACTIONS = { "Parry", "Dash" },
+	KINDS = { "Set by hand", "Learned", "Motion guesses", "Ignored" },
 	data = {},
 	hitsNeeded = Config.AutoReact.HitsNeeded,
 	Changed = Signal.new(),
 }
 
-local saveQueued = false
-
-local function gameKey()
-	return game.GameId ~= 0 and game.GameId or game.PlaceId
-end
-
 local function path(id)
-	return string.format("%s/%d.json", Config.AutoReact.Folder, id or gameKey())
+	return string.format("%s/%d.json", Config.AutoReact.Folder, id or Storage.gameKey())
 end
 
 local function cleanId(raw)
@@ -5050,46 +5039,18 @@ end
 
 function Reactions.load()
 	table.clear(Reactions.data)
-	if not (readfile and isfile) then
-		return
-	end
-	local ok, raw = pcall(function()
-		for _, file in ipairs({ path(), path(game.PlaceId) }) do
-			if isfile(file) then
-				return readfile(file)
-			end
-		end
-	end)
-	if not ok or not raw then
-		return
-	end
-	local decoded, data = pcall(HttpService.JSONDecode, HttpService, raw)
-	if decoded and type(data) == "table" then
-		for id, r in pairs(data) do
-			if type(r) == "table" then
-				Reactions.data[tostring(id)] = migrate(r)
-			end
+
+	for id, r in pairs(Storage.readJson(path(), path(game.PlaceId)) or {}) do
+		if type(r) == "table" then
+			Reactions.data[tostring(id)] = migrate(r)
 		end
 	end
 	Reactions.Changed:Fire()
 end
 
 function Reactions.save()
-	if saveQueued or not writefile then
-		return
-	end
-	saveQueued = true
-	task.delay(1, function()
-		saveQueued = false
-		local folder = Config.AutoReact.Folder
-		if makefolder and not (isfolder and isfolder(folder)) then
-			pcall(makefolder, Config.RootFolder)
-			pcall(makefolder, folder)
-		end
-		local ok, encoded = pcall(HttpService.JSONEncode, HttpService, Reactions.data)
-		if ok then
-			pcall(writefile, path(), encoded)
-		end
+	Storage.queue(path(), 1, function()
+		return Reactions.data
 	end)
 end
 
@@ -5402,6 +5363,31 @@ function Reactions.confirmed(r)
 	return not r.learned or (r.agree or 0) >= Reactions.hitsNeeded
 end
 
+function Reactions.kind(r)
+	if r.ignored then
+		return "Ignored"
+	elseif #r.markers == 0 and not (r.hits and #r.hits > 0) then
+		return nil
+	elseif r.suggested then
+		return "Motion guesses"
+	elseif r.learned then
+		return "Learned"
+	end
+
+	return "Set by hand"
+end
+
+function Reactions.savedCount()
+	local n = 0
+	for _, r in pairs(Reactions.data) do
+		if Reactions.kind(r) then
+			n += 1
+		end
+	end
+
+	return n
+end
+
 function Reactions.describeMarker(m)
 	return string.format("%s %.2fs", m.action, m.t)
 end
@@ -5437,38 +5423,403 @@ end
 return Reactions
 end
 
-__modules["Features/AutoReact"] = function()
-local Logger = require("Features/AnimationLogger/Logger")
+__modules["Features/AutoReact/ReactionsTab"] = function()
 local LazyDropdown = require("Util/LazyDropdown")
 local ConfirmButton = require("Util/ConfirmButton")
+local Shorten = require("Util/Shorten")
+local Logger = require("Features/AnimationLogger/Logger")
+local Names = require("Features/AnimationLogger/Names")
 local PreviewWindow = require("Features/AnimationLogger/PreviewWindow")
+local Engine = require("Features/AutoReact/Engine")
+local Motion = require("Features/AutoReact/Motion")
+local Reactions = require("Features/AutoReact/Reactions")
+
+local MAX_LINE = 38
+
+local ReactionsTab = {
+	Title = "Reactions",
+	Icon = "clock",
+	IgnoreOptions = { "ReactSaved", "ReactSearch", "ReactShow" },
+}
+
+local function nameOf(id)
+	local entry = Logger.get(id)
+	if entry and entry.name ~= "Animation" then
+		return entry.name
+	end
+
+	return Names.get(id) or "Unknown"
+end
+
+local function buildLearn(Tab, state)
+	local settings = Engine.settings
+	local Learn = Tab:AddGroupbox({ Name = "Learn from damage", Side = "Left" })
+
+	Learn:AddToggle({
+		Text = "Learn from damage",
+		Flag = "ReactLearn",
+		Default = false,
+		Callback = function(value)
+			settings.learn = value
+		end,
+	})
+
+	Learn:AddDropdown({
+		Text = "Learned animations use",
+		Flag = "ReactLearnAction",
+		Options = Reactions.ACTIONS,
+		Default = settings.learnAction,
+		Callback = function(value)
+			settings.learnAction = table.find(Reactions.ACTIONS, value) and value or "Parry"
+		end,
+	})
+
+	Learn:AddSlider({
+		Text = "Max time to hit",
+		Flag = "ReactLearnWindow",
+		Suffix = "s",
+		Default = settings.learnWindow,
+		Min = 0.3,
+		Max = 4,
+		Step = 0.1,
+		Callback = function(value)
+			settings.learnWindow = value
+		end,
+	})
+
+	Learn:AddSlider({
+		Text = "Matching hits to react",
+		Flag = "ReactHitsNeeded",
+		Default = Reactions.hitsNeeded,
+		Min = 1,
+		Max = 5,
+		Step = 1,
+		Callback = function(value)
+			Reactions.hitsNeeded = value
+		end,
+	})
+
+	Learn:AddToggle({
+		Text = "Notify when something is learned",
+		Flag = "ReactNotifyLearn",
+		Default = true,
+		Callback = function(value)
+			state.notifyLearn = value
+		end,
+	})
+end
+
+local function buildGuess(Tab, notify)
+	local Guess = Tab:AddGroupbox({ Name = "Guess from motion", Side = "Left" })
+
+	local count = Guess:AddLabel({ Text = "0 motion guesses saved" })
+	Guess:AddLabel({
+		Text = "Reads the swing of every logged attack that has no markers yet.",
+		Wrap = true
+	})
+
+	Guess:AddButton({
+		Text = "Guess markers from motion",
+		Callback = function()
+			if Motion.running then
+				notify("Still guessing", "Wait for the current run to finish.")
+				return
+			end
+
+			notify("Guessing markers", "Reading the motion of logged attacks...")
+			task.spawn(function()
+				local result = Motion.guessLogged()
+				if not result then
+					return
+				end
+
+				notify(
+					"Motion guesses",
+					string.format(
+						"Added %d guesses (%d parry, %d dodge) out of %d attacks. %d skipped.",
+						result.added,
+						result.Parry,
+						result.Dash,
+						result.checked,
+						result.failed
+					)
+				)
+			end)
+		end,
+	})
+
+	ConfirmButton(Guess, "Remove motion guesses", function()
+		notify("Motion guesses", string.format("Removed %d", Reactions.clearSuggested()))
+	end)
+
+	return count
+end
+
+function ReactionsTab.build(Tab, ctx)
+	local trove, notify = ctx.trove, ctx.notify
+	local state = {
+		search = "",
+		show = "All",
+		labels = {},
+		labelToId = {},
+		selectedId = nil,
+		notifyLearn = true,
+		dirty = true,
+	}
+
+	buildLearn(Tab, state)
+	local guessCount = buildGuess(Tab, notify)
+
+	local Saved = Tab:AddGroupbox({ Name = "Saved reactions", Side = "Right" })
+	local summary = Saved:AddLabel({ Text = "0 saved for this game" })
+
+	local list
+	local function filtered()
+		state.dirty = true
+		if list then
+			list.markDirty()
+		end
+	end
+
+	Saved:AddTextbox({
+		Text = "Search",
+		Flag = "ReactSearch",
+		Placeholder = "name or id",
+		Callback = function(text)
+			state.search = text:lower()
+			filtered()
+		end,
+	})
+
+	local kinds = { "All" }
+	table.move(Reactions.KINDS, 1, #Reactions.KINDS, 2, kinds)
+
+	Saved:AddDropdown({
+		Text = "Show",
+		Flag = "ReactShow",
+		Options = kinds,
+		Default = state.show,
+		Callback = function(value)
+			state.show = value or "All"
+			filtered()
+		end,
+	})
+
+	local function shown(id, r, name)
+		local kind = Reactions.kind(r)
+		if not kind then
+			return false
+		end
+		if id == state.selectedId then
+			return true
+		end
+		if state.show ~= "All" and kind ~= state.show then
+			return false
+		end
+
+		return state.search == "" or (name .. " " .. id):lower():find(state.search, 1, true) ~= nil
+	end
+
+	local dropdown = Saved:AddDropdown({
+		Text = "Reactions",
+		Flag = "ReactSaved",
+		Options = {},
+		Callback = function(value)
+			state.selectedId = value and state.labelToId[value] or nil
+			state.dirty = true
+		end,
+	})
+
+	list = LazyDropdown.wrap(dropdown, function()
+		local rows = {}
+		for id, r in pairs(Reactions.data) do
+			local name = nameOf(id)
+			if shown(id, r, name) then
+				table.insert(rows, { id = id, name = name })
+			end
+		end
+		table.sort(rows, function(a, b)
+			if a.name ~= b.name then
+				return a.name < b.name
+			end
+
+			return a.id < b.id
+		end)
+
+		local values, labels, labelToId = {}, {}, {}
+		for _, row in ipairs(rows) do
+			local text = row.name .. " - " .. Reactions.describe(row.id)
+			if labelToId[text] then
+				text ..= " [" .. row.id .. "]"
+			end
+			table.insert(values, text)
+			labels[row.id] = text
+			labelToId[text] = row.id
+		end
+		state.labels, state.labelToId = labels, labelToId
+
+		return values
+	end, function()
+		return state.selectedId and state.labels[state.selectedId]
+	end)
+
+	local details = {
+		Saved:AddLabel({ Text = "Nothing selected." }),
+		Saved:AddLabel({ Text = "" }),
+		Saved:AddLabel({ Text = "" }),
+		Saved:AddLabel({ Text = "" }),
+	}
+
+	local function detailLines()
+		local id = state.selectedId
+		local r = id and Reactions.get(id)
+		if not r then
+			return { "Nothing selected.", "", "", "" }
+		end
+
+		return {
+			Shorten(nameOf(id), MAX_LINE),
+			"ID: " .. id,
+			Shorten(Reactions.describe(id), MAX_LINE),
+			string.format("Hits recorded: %d", #r.samples)
+		}
+	end
+
+	local function withSelected(fn)
+		return function()
+			if not state.selectedId then
+				notify("Nothing selected", "Pick a reaction first.")
+				return
+			end
+
+			fn(state.selectedId)
+		end
+	end
+
+	Saved:AddButton({
+		Text = "Open in preview",
+		Callback = withSelected(function(id)
+			if not Logger.get(id) then
+				Logger.seed({ [id] = Names.get(id) or true })
+			end
+			PreviewWindow.show(Logger.get(id))
+		end),
+	})
+
+	Saved:AddButton({
+		Text = "Ignore / unignore",
+		Callback = withSelected(function(id)
+			Reactions.setIgnored(id, not Reactions.isIgnored(id))
+		end),
+	})
+
+	local function unselect()
+		state.selectedId = nil
+		state.dirty = true
+		dropdown:Set(nil, true)
+	end
+
+	ConfirmButton(Saved, "Delete", withSelected(function(id)
+		unselect()
+		Reactions.clear(id)
+	end))
+
+	ConfirmButton(Saved, "Delete all", function()
+		unselect()
+		Reactions.clearAll()
+	end)
+
+	trove:Connect(Reactions.Changed, function()
+		filtered()
+
+		local id = state.selectedId
+		if not id then
+			return
+		end
+
+		local r = Reactions.get(id)
+		if r and Reactions.kind(r) then
+			list.rebuild()
+		else
+			unselect()
+		end
+	end)
+	trove:Connect(Logger.Loaded, filtered)
+	trove:Connect(Logger.Added, function(entry)
+		if Reactions.get(entry.id) then
+			filtered()
+		end
+	end)
+	trove:Connect(Engine.Learned, function(id, r)
+		if state.notifyLearn and r then
+			notify("Learned " .. nameOf(id), Reactions.describe(id))
+		end
+	end)
+
+	local function refresh()
+		summary:Set(string.format("%d saved for this game", Reactions.savedCount()))
+		guessCount:Set(string.format("%d motion guesses saved", Reactions.suggestedCount()))
+		for i, line in ipairs(detailLines()) do
+			details[i]:Set(line)
+		end
+	end
+
+	trove:Spawn(function()
+		while true do
+			if state.dirty then
+				state.dirty = false
+				pcall(refresh)
+			end
+			task.wait(0.25)
+		end
+	end)
+
+	Logger.load()
+
+	local ids = {}
+	for id in pairs(Reactions.data) do
+		ids[id] = true
+	end
+	Logger.seed(ids)
+end
+
+function ReactionsTab.status()
+	return {
+		string.format("Reactions: %d saved", Reactions.savedCount()),
+		"Learn from damage: " .. (Engine.settings.learn and "on" or "off")
+	}
+end
+
+return ReactionsTab
+end
+
+__modules["Features/AutoReact"] = function()
 local Reactions = require("Features/AutoReact/Reactions")
 local Engine = require("Features/AutoReact/Engine")
 local HitboxView = require("Features/AutoReact/HitboxView")
 local GameMoves = require("Features/AutoReact/GameMoves")
 
+local DIGITS = { "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", [0] = "Zero" }
+
 local AutoReact = {
 	Title = "Auto react",
-	Icon = "bolt",
-	IgnoreOptions = { "ReactSaved" },
+	Icon = "shield",
 }
 
-local function labelFor(id)
-	local entry = Logger.get(id)
-	local name = entry and entry.name or "Unknown"
-	return string.format("%s [%s] - %s", name, id, Reactions.describe(id))
+local function keyName(text)
+	local wanted = text:gsub("%s", ""):lower()
+	wanted = (DIGITS[tonumber(wanted)] or wanted):lower()
+
+	for _, code in Enum.KeyCode:GetEnumItems() do
+		if code ~= Enum.KeyCode.Unknown and code.Name:lower() == wanted then
+			return code.Name
+		end
+	end
+
+	return nil
 end
 
-function AutoReact.build(Tab, ctx)
-	local trove, notify = ctx.trove, ctx.notify
-	local settings = Engine.settings
-	local state = {
-		labelToId = {},
-		selectedId = nil,
-		summaryDirty = true,
-		notifyLearn = true,
-	}
-
+local function buildMain(Tab, settings)
 	local Main = Tab:AddGroupbox({ Name = "Auto react", Side = "Left" })
 
 	Main:AddToggle({
@@ -5480,12 +5831,23 @@ function AutoReact.build(Tab, ctx)
 		end,
 	}):AddKeybind({ Flag = "ReactEnabledKey", Mode = "Toggle" })
 
+	Main:AddDivider()
+
 	Main:AddToggle({
 		Text = "React to learned animations",
 		Flag = "ReactUseLearned",
 		Default = settings.useLearned,
 		Callback = function(value)
 			settings.useLearned = value
+		end,
+	})
+
+	Main:AddToggle({
+		Text = "React to motion guesses",
+		Flag = "ReactUseSuggested",
+		Default = settings.useSuggested,
+		Callback = function(value)
+			settings.useSuggested = value
 		end,
 	})
 
@@ -5497,70 +5859,12 @@ function AutoReact.build(Tab, ctx)
 			settings.useGameMoves = value
 		end,
 	})
+end
 
-	Main:AddToggle({
-		Text = "Only when they face me",
-		Flag = "ReactFacing",
-		Default = settings.facingOnly,
-		Callback = function(value)
-			settings.facingOnly = value
-		end,
-	})
+local function buildConditions(Tab, settings)
+	local When = Tab:AddGroupbox({ Name = "When to react", Side = "Left" })
 
-	Main:AddToggle({
-		Text = "Cancel on feint",
-		Flag = "ReactFeint",
-		Default = settings.cancelOnFeint,
-		Callback = function(value)
-			settings.cancelOnFeint = value
-		end,
-	})
-
-	Main:AddToggle({
-		Text = "Block my attacks while parrying",
-		Flag = "ReactHoldInputs",
-		Default = settings.holdInputs,
-		Callback = function(value)
-			settings.holdInputs = value
-		end,
-	})
-
-	Main:AddToggle({
-		Text = "Also block skill keys 1-0",
-		Flag = "ReactHoldSkills",
-		Default = settings.holdSkills,
-		Callback = function(value)
-			settings.holdSkills = value
-		end,
-	})
-
-	Main:AddSlider({
-		Text = "Block after parry",
-		Flag = "ReactHoldTime",
-		Suffix = " ms",
-		Default = math.floor(settings.holdTime * 1000),
-		Min = 100,
-		Max = 1000,
-		Step = 10,
-		Callback = function(value)
-			settings.holdTime = value / 1000
-		end,
-	})
-
-	Main:AddSlider({
-		Text = "Facing angle",
-		Flag = "ReactFacingAngle",
-		Suffix = "°",
-		Default = settings.facingAngle,
-		Min = 20,
-		Max = 180,
-		Step = 1,
-		Callback = function(value)
-			settings.facingAngle = value
-		end,
-	})
-
-	Main:AddSlider({
+	When:AddSlider({
 		Text = "Range",
 		Flag = "ReactRange",
 		Suffix = " studs",
@@ -5573,11 +5877,49 @@ function AutoReact.build(Tab, ctx)
 		end,
 	})
 
-	Main:AddSlider({
+	When:AddToggle({
+		Text = "Only when they face me",
+		Flag = "ReactFacing",
+		Default = settings.facingOnly,
+		Callback = function(value)
+			settings.facingOnly = value
+		end,
+	})
+
+	When:AddSlider({
+		Text = "Facing angle",
+		Flag = "ReactFacingAngle",
+		Suffix = "°",
+		Default = settings.facingAngle,
+		Min = 20,
+		Max = 180,
+		Step = 1,
+		Callback = function(value)
+			settings.facingAngle = value
+		end,
+	})
+
+	When:AddToggle({
+		Text = "Cancel on feint",
+		Flag = "ReactFeint",
+		Default = settings.cancelOnFeint,
+		Callback = function(value)
+			settings.cancelOnFeint = value
+		end,
+	})
+end
+
+local function buildTiming(Tab, settings, trove)
+	local Timing = Tab:AddGroupbox({ Name = "Timing", Side = "Left" })
+
+	local pingInfo = Timing:AddLabel({ Text = "Ping: ..." })
+	local earlyInfo = Timing:AddLabel({ Text = "Pressing early: ..." })
+
+	Timing:AddSlider({
 		Text = "Press early",
 		Flag = "ReactLead",
 		Suffix = " ms",
-		Default = math.floor(settings.lead * 1000),
+		Default = math.floor(settings.lead * 1000 + 0.5),
 		Min = 0,
 		Max = 400,
 		Step = 1,
@@ -5586,12 +5928,7 @@ function AutoReact.build(Tab, ctx)
 		end,
 	})
 
-	local Ping = Tab:AddGroupbox({ Name = "Ping", Side = "Left" })
-
-	local pingInfo = Ping:AddLabel({ Text = "Ping: ..." })
-	local earlyInfo = Ping:AddLabel({ Text = "Pressing early: ..." })
-
-	Ping:AddDropdown({
+	Timing:AddDropdown({
 		Text = "Ping adjustment",
 		Flag = "ReactPingMode",
 		Options = { "Auto", "Manual", "Off" },
@@ -5601,11 +5938,11 @@ function AutoReact.build(Tab, ctx)
 		end,
 	})
 
-	Ping:AddSlider({
+	Timing:AddSlider({
 		Text = "Auto amount",
 		Flag = "ReactPingScale",
 		Suffix = "%",
-		Default = math.floor(settings.pingScale * 100),
+		Default = math.floor(settings.pingScale * 100 + 0.5),
 		Min = 0,
 		Max = 150,
 		Step = 1,
@@ -5614,7 +5951,7 @@ function AutoReact.build(Tab, ctx)
 		end,
 	})
 
-	Ping:AddSlider({
+	Timing:AddSlider({
 		Text = "Manual adjustment",
 		Flag = "ReactPingManual",
 		Suffix = " ms",
@@ -5627,10 +5964,107 @@ function AutoReact.build(Tab, ctx)
 		end,
 	})
 
-	local Boxes = Tab:AddGroupbox({ Name = "Hitboxes", Side = "Left" })
+	trove:Spawn(function()
+		local last
+		while true do
+			pcall(function()
+				local offset = math.floor(Engine.pingOffset() * 1000 + 0.5)
+				local lead = math.floor(settings.lead * 1000 + 0.5)
+				local ping = string.format("Ping: %d ms", math.floor(Engine.ping() * 1000 + 0.5))
+				local early = string.format("Pressing %d ms early (%d ping + %d)", offset + lead, offset, lead)
+				if ping .. early ~= last then
+					last = ping .. early
+					pingInfo:Set(ping)
+					earlyInfo:Set(early)
+				end
+			end)
+			task.wait(0.5)
+		end
+	end)
+end
 
-	local hitboxInfo = Boxes:AddLabel({ Text = "0 moves with a hitbox" })
+local function buildBlocking(Tab, settings)
+	local Blocking = Tab:AddGroupbox({ Name = "Attack blocking", Side = "Left" })
+
+	Blocking:AddToggle({
+		Text = "Block my attacks while parrying",
+		Flag = "ReactHoldInputs",
+		Default = settings.holdInputs,
+		Callback = function(value)
+			settings.holdInputs = value
+		end,
+	})
+
+	Blocking:AddToggle({
+		Text = "Also block skill keys 1-0",
+		Flag = "ReactHoldSkills",
+		Default = settings.holdSkills,
+		Callback = function(value)
+			settings.holdSkills = value
+		end,
+	})
+
+	Blocking:AddSlider({
+		Text = "Block after parry",
+		Flag = "ReactHoldTime",
+		Suffix = " ms",
+		Default = math.floor(settings.holdTime * 1000 + 0.5),
+		Min = 100,
+		Max = 1000,
+		Step = 10,
+		Callback = function(value)
+			settings.holdTime = value / 1000
+		end,
+	})
+end
+
+local function buildKeys(Tab, settings, notify)
+	local Keys = Tab:AddGroupbox({ Name = "Keys", Side = "Right" })
+
+	for _, action in ipairs(Reactions.ACTIONS) do
+		local box
+		box = Keys:AddTextbox({
+			Text = action .. " key",
+			Flag = "ReactKey" .. action,
+			Default = settings.keys[action],
+			Placeholder = "F",
+			Callback = function(value)
+				local name = keyName(value)
+				if name then
+					settings.keys[action] = name
+				else
+					notify("Unknown key", string.format('"%s" isn\'t a key, so %s stays on %s.', value, action, settings.keys[action]))
+				end
+				box:Set(settings.keys[action], true)
+			end,
+		})
+	end
+
+	Keys:AddDropdown({
+		Text = "Input method",
+		Flag = "ReactInputMethod",
+		Options = { "Auto", "VirtualInputManager" },
+		Default = settings.inputMethod,
+		Callback = function(value)
+			settings.inputMethod = value or "Auto"
+		end,
+	})
+
+	for _, action in ipairs(Reactions.ACTIONS) do
+		Keys:AddButton({
+			Text = "Test " .. action,
+			Callback = function()
+				Engine.send(action)
+			end,
+		})
+	end
+end
+
+local function buildHitboxes(Tab, settings, trove)
+	local Boxes = Tab:AddGroupbox({ Name = "Hitboxes", Side = "Right" })
+
 	local gameInfo = Boxes:AddLabel({ Text = "Game moves: loading" })
+	local ownInfo = Boxes:AddLabel({ Text = "Hitboxes you added: 0" })
 
 	Boxes:AddToggle({
 		Text = "Use hitboxes for range",
@@ -5667,6 +6101,21 @@ function AutoReact.build(Tab, ctx)
 		end,
 	})
 
+	local function updateOwn()
+		ownInfo:Set(string.format("Hitboxes you added: %d", Reactions.hitboxCount()))
+	end
+
+	trove:Connect(Reactions.Changed, updateOwn)
+	trove:Connect(GameMoves.Changed, function()
+		if GameMoves.count > 0 then
+			gameInfo:Set(string.format("Game moves: %d (%d anims)", GameMoves.count, GameMoves.animations))
+		else
+			gameInfo:Set("Game moves: none in this game")
+		end
+	end)
+end
+
+local function buildView(Tab)
 	local View = Tab:AddGroupbox({ Name = "Hitbox view", Side = "Right" })
 
 	View:AddToggle({
@@ -5724,263 +6173,30 @@ function AutoReact.build(Tab, ctx)
 			HitboxView.colors.outside = color
 		end,
 	})
+end
 
-	local Keys = Tab:AddGroupbox({ Name = "Keys", Side = "Right" })
+function AutoReact.build(Tab, ctx)
+	local settings = Engine.settings
 
-	for _, action in ipairs(Reactions.ACTIONS) do
-		Keys:AddTextbox({
-			Text = action .. " key",
-			Flag = "ReactKey" .. action,
-			Default = settings.keys[action],
-			Placeholder = "F",
-			Callback = function(value)
-				local ok = pcall(function()
-					return Enum.KeyCode[value]
-				end)
-				if ok and value ~= "" then
-					settings.keys[action] = value
-				end
-			end,
-		})
-	end
+	buildMain(Tab, settings)
+	buildConditions(Tab, settings)
+	buildTiming(Tab, settings, ctx.trove)
+	buildBlocking(Tab, settings)
+	buildKeys(Tab, settings, ctx.notify)
+	buildHitboxes(Tab, settings, ctx.trove)
+	buildView(Tab)
 
-	Keys:AddDropdown({
-		Text = "Input method",
-		Flag = "ReactInputMethod",
-		Options = { "Auto", "VirtualInputManager" },
-		Default = "Auto",
-		Callback = function(value)
-			settings.inputMethod = value or "Auto"
-		end,
-	})
+	Engine.start(ctx.trove)
+end
 
-	for _, action in ipairs(Reactions.ACTIONS) do
-		Keys:AddButton({
-			Text = "Test " .. action,
-			Callback = function()
-				Engine.send(action)
-			end,
-		})
-	end
+function AutoReact.status()
+	local ping = math.round(Engine.ping() * 1000)
+	local early = math.round((Engine.pingOffset() + Engine.settings.lead) * 1000)
 
-	local Learn = Tab:AddGroupbox({ Name = "Learn from damage", Side = "Right" })
-
-	Learn:AddToggle({
-		Text = "Learn from damage",
-		Flag = "ReactLearn",
-		Default = false,
-		Callback = function(value)
-			settings.learn = value
-		end,
-	})
-
-	Learn:AddDropdown({
-		Text = "Learned animations use",
-		Flag = "ReactLearnAction",
-		Options = Reactions.ACTIONS,
-		Default = settings.learnAction,
-		Callback = function(value)
-			settings.learnAction = table.find(Reactions.ACTIONS, value) and value or "Parry"
-		end,
-	})
-
-	Learn:AddSlider({
-		Text = "Max time to hit",
-		Flag = "ReactLearnWindow",
-		Suffix = "s",
-		Default = settings.learnWindow,
-		Min = 0.3,
-		Max = 4,
-		Step = 0.1,
-		Callback = function(value)
-			settings.learnWindow = value
-		end,
-	})
-
-	Learn:AddSlider({
-		Text = "Matching hits to react",
-		Flag = "ReactHitsNeeded",
-		Default = Reactions.hitsNeeded,
-		Min = 1,
-		Max = 5,
-		Step = 1,
-		Callback = function(value)
-			Reactions.hitsNeeded = value
-		end,
-	})
-
-	Learn:AddToggle({
-		Text = "React to motion guesses",
-		Flag = "ReactUseSuggested",
-		Default = settings.useSuggested,
-		Callback = function(value)
-			settings.useSuggested = value
-		end,
-	})
-
-	Learn:AddToggle({
-		Text = "Notify when something is learned",
-		Flag = "ReactNotifyLearn",
-		Default = true,
-		Callback = function(value)
-			state.notifyLearn = value
-		end,
-	})
-
-	local Saved = Tab:AddGroupbox({ Name = "Saved reactions", Side = "Right" })
-
-	local summary = Saved:AddLabel({ Text = "0 saved for this game" })
-
-	local function savedIds()
-		local ids = {}
-		for id, r in pairs(Reactions.data) do
-			if #r.markers > 0 or r.ignored or (r.hits and #r.hits > 0) then
-				table.insert(ids, id)
-			end
-		end
-		table.sort(ids)
-		return ids
-	end
-
-	local dropdown = Saved:AddDropdown({
-		Text = "Reactions",
-		Flag = "ReactSaved",
-		Options = {},
-		Callback = function(value)
-			state.selectedId = value and state.labelToId[value] or nil
-		end,
-	})
-
-	local list = LazyDropdown.wrap(dropdown, function()
-		local values, labelToId = {}, {}
-		for _, id in ipairs(savedIds()) do
-			local l = labelFor(id)
-			table.insert(values, l)
-			labelToId[l] = id
-		end
-		state.labelToId = labelToId
-		return values
-	end)
-
-	local function withSelected(fn)
-		return function()
-			if not state.selectedId then
-				notify("Nothing selected", "Pick a reaction first.")
-				return
-			end
-			fn(state.selectedId)
-		end
-	end
-
-	Saved:AddButton({
-		Text = "Open in preview",
-		Callback = withSelected(function(id)
-			local entry = Logger.get(id)
-			if entry then
-				PreviewWindow.show(entry)
-			else
-				notify("Not logged yet", "That animation hasn't played this session.")
-			end
-		end),
-	})
-
-	Saved:AddButton({
-		Text = "Ignore / unignore",
-		Callback = withSelected(function(id)
-			Reactions.setIgnored(id, not Reactions.isIgnored(id))
-		end),
-	})
-
-	local function unselect()
-		state.selectedId = nil
-		dropdown:Set(nil, true)
-	end
-
-	ConfirmButton(Saved, "Delete", function()
-		local id = state.selectedId
-		if id then
-			unselect()
-			Reactions.clear(id)
-		end
-	end)
-
-	ConfirmButton(Saved, "Delete all", function()
-		unselect()
-		Reactions.clearAll()
-	end)
-
-	trove:Connect(Reactions.Changed, function()
-		state.summaryDirty = true
-		list.markDirty()
-
-		local id = state.selectedId
-		if not id then
-			return
-		end
-		if table.find(savedIds(), id) then
-			list.rebuild()
-			dropdown:Set(labelFor(id), true)
-		else
-			unselect()
-		end
-	end)
-	trove:Connect(Logger.Loaded, function()
-		list.markDirty()
-	end)
-	trove:Connect(Logger.Added, function(entry)
-		if Reactions.get(entry.id) then
-			list.markDirty()
-		end
-	end)
-	trove:Connect(Engine.Learned, function(id, r)
-		if state.notifyLearn and r then
-			notify("Learned", labelFor(id))
-		end
-	end)
-
-	local lastPing
-	trove:Spawn(function()
-		while true do
-			if state.summaryDirty then
-				state.summaryDirty = false
-				pcall(function()
-					summary:Set(string.format("%d saved for this game", #savedIds()))
-					hitboxInfo:Set(string.format("%d move(s) with a hitbox", Reactions.hitboxCount()))
-				end)
-			end
-			pcall(function()
-				local offset = Engine.pingOffset()
-				local ping = string.format("Ping: %d ms", math.floor(Engine.ping() * 1000 + 0.5))
-				local early = string.format(
-					"Pressing %d ms early (%d + %d)",
-					math.floor((offset + settings.lead) * 1000 + 0.5),
-					math.floor(offset * 1000 + 0.5),
-					math.floor(settings.lead * 1000 + 0.5)
-				)
-				local text = ping .. early
-				if text ~= lastPing then
-					lastPing = text
-					pingInfo:Set(ping)
-					earlyInfo:Set(early)
-				end
-			end)
-			task.wait(0.5)
-		end
-	end)
-
-	Engine.start(trove)
-
-	if GameMoves.count > 0 then
-		gameInfo:Set(string.format("Game moves: %d (%d anims)", GameMoves.count, GameMoves.animations))
-	else
-		gameInfo:Set("Game moves: none in this game")
-	end
-
-	local ids = {}
-	for id in pairs(Reactions.data) do
-		ids[id] = true
-	end
-	Logger.seed(ids)
+	return {
+		"Auto react: " .. (Engine.settings.enabled and "on" or "off"),
+		string.format("Ping: %d ms, pressing %d ms early", ping, early)
+	}
 end
 
 return AutoReact
@@ -5988,8 +6204,9 @@ end
 
 __modules["Features/List"] = function()
 return {
-	require("Features/AnimationLogger"),
 	require("Features/AutoReact"),
+	require("Features/AutoReact/ReactionsTab"),
+	require("Features/AnimationLogger"),
 	require("Features/Visuals"),
 }
 end
@@ -6223,10 +6440,10 @@ __modules["Features/Visuals/Esp"] = function()
 local Config = require("Config")
 local Services = require("Util/Services")
 local Path = require("Util/Path")
+local Storage = require("Util/Storage")
 local Sense = require("Packages/Sense")
 local Signal = require("Packages/Signal")
 
-local HttpService = Services.HttpService
 local Players = Services.Players
 local RunService = Services.RunService
 local LocalPlayer = Players.LocalPlayer
@@ -6296,7 +6513,6 @@ local enabledTrove
 local folder
 local pending = {}
 local elapsed = 0
-local namesQueued = false
 
 local function create(class, props)
 	local inst = Instance.new(class)
@@ -6389,9 +6605,7 @@ local function wanted(model)
 end
 
 local function namesPath()
-	local key = game.GameId ~= 0 and game.GameId or game.PlaceId
-
-	return string.format("%s/%d.json", Config.Visuals.NpcFolder, key)
+	return string.format("%s/%d.json", Config.Visuals.NpcFolder, Storage.gameKey())
 end
 
 function Esp.npcList()
@@ -6409,47 +6623,22 @@ function Esp.npcList()
 	return list
 end
 
-local function saveNames()
-	if namesQueued or not writefile then
-		return
+local function sortedNames()
+	local list = {}
+	for name in Esp.npcNames do
+		table.insert(list, name)
 	end
+	table.sort(list)
 
-	namesQueued = true
-	task.delay(2, function()
-		namesQueued = false
-		local folderPath = Config.Visuals.NpcFolder
-		if makefolder and not (isfolder and isfolder(folderPath)) then
-			pcall(makefolder, Config.RootFolder)
-			pcall(makefolder, folderPath)
-		end
+	return list
+end
 
-		local list = {}
-		for name in Esp.npcNames do
-			table.insert(list, name)
-		end
-		table.sort(list)
-		local ok, encoded = pcall(HttpService.JSONEncode, HttpService, list)
-		if ok then
-			pcall(writefile, namesPath(), encoded)
-		end
-	end)
+local function saveNames()
+	Storage.queue(namesPath(), 2, sortedNames)
 end
 
 local function loadNames()
-	if not (readfile and isfile) then
-		return
-	end
-
-	local ok, data = pcall(function()
-		local file = namesPath()
-
-		return isfile(file) and HttpService:JSONDecode(readfile(file)) or nil
-	end)
-	if not ok or type(data) ~= "table" then
-		return
-	end
-
-	for _, name in ipairs(data) do
+	for _, name in ipairs(Storage.readJson(namesPath()) or {}) do
 		if type(name) == "string" and name ~= "" then
 			Esp.npcNames[name] = true
 		end
@@ -6720,6 +6909,11 @@ local function addEntry(model)
 	if entry.postureValue then
 		entryTrove:Connect(entry.postureValue.Changed, function()
 			updatePosture(entry)
+		end)
+	end
+	for _, attribute in { "Race", "Team" } do
+		entryTrove:Connect(model:GetAttributeChangedSignal(attribute), function()
+			style(entry)
 		end)
 	end
 	entryTrove:Connect(model.AncestryChanged, function(_, parent)
@@ -7216,7 +7410,7 @@ local LazyDropdown = require("Util/LazyDropdown")
 
 local Visuals = {
 	Title = "Visuals",
-	Icon = "user",
+	Icon = "eye",
 }
 
 local function refresh()
@@ -7529,6 +7723,12 @@ function Visuals.build(Tab, ctx)
 
 	Esp.start(ctx.trove)
 	Draw.start(ctx.trove, ctx.Window)
+end
+
+function Visuals.status()
+	return {
+		Esp.settings.enabled and string.format("ESP: on, %d tracked", Esp.count) or "ESP: off"
+	}
 end
 
 return Visuals
@@ -8157,6 +8357,15 @@ return function(groupbox: any, options: Types.DropdownOptions): any
 	})
 	Scroll.attach(library, list, inner, false)
 
+	local empty = Util.label({
+		Position = UDim2.fromOffset(8, 0),
+		Size = UDim2.new(1, -16, 0, OPTION_HEIGHT),
+		Text = "Nothing here yet",
+		TextColor3 = Theme.TextDark,
+		Visible = false,
+		Parent = inner,
+	})
+
 	local function isSelected(option: string): boolean
 		if multi then
 			return element.Value[option] == true
@@ -8255,10 +8464,18 @@ return function(groupbox: any, options: Types.DropdownOptions): any
 			element.BeforeOpen(element)
 		end
 
-		local visible = math.min(#choices, MAX_VISIBLE_OPTIONS)
+		empty.Visible = #choices == 0
+
+		-- Opens downwards, or upwards when the list would run off the bottom of the screen.
+		local height = math.clamp(#choices, 1, MAX_VISIBLE_OPTIONS) * OPTION_HEIGHT + 2
 		local origin = box.AbsolutePosition - library.Overlay.AbsolutePosition
-		popup.Position = UDim2.fromOffset(origin.X, origin.Y + box.AbsoluteSize.Y + 1)
-		popup.Size = UDim2.fromOffset(box.AbsoluteSize.X, visible * OPTION_HEIGHT + 2)
+		local top = origin.Y + box.AbsoluteSize.Y + 1
+		if top + height > library.Overlay.AbsoluteSize.Y and origin.Y - height - 1 >= 0 then
+			top = origin.Y - height - 1
+		end
+
+		popup.Position = UDim2.fromOffset(origin.X, top)
+		popup.Size = UDim2.fromOffset(box.AbsoluteSize.X, height)
 		library:OpenPopup(popup, box)
 	end)
 	library:OnAccentChanged(refresh)
@@ -8445,7 +8662,7 @@ return function(parent: any, holder: Frame, options: Types.KeybindOptions): any
 	end
 
 	library:Connect(button.MouseButton2Click, function()
-		if library.Binding then
+		if library.Binding or options.Modes == false then
 			return
 		end
 
@@ -9132,6 +9349,36 @@ Icons.Shapes = {
 	shield = {
 		{"path", {14, 3.7, 9.9, 4.9, 5.5, 6.6, 5.5, 13, 6, 15.2, 7, 17.7, 8.4, 20, 10.2, 22, 12, 23.4, 14, 24.4, 16, 23.4, 17.8, 22, 19.6, 20, 21, 17.7, 22, 15.2, 22.5, 13, 22.5, 6.6, 18.1, 4.9}, 3},
 		{"rect", 13, 4, 2, 20},
+	},
+
+	house = {
+		{"poly", {14, 2.6, 26.2, 13.6, 24.6, 15.4, 14, 5.9, 3.4, 15.4, 1.8, 13.6}},
+		{"poly", {14, 7.6, 22, 14.8, 22, 24, 6, 24, 6, 14.8}},
+		{"rect", 20, 4, 2.667, 6.5},
+		{"cut", {"rect", 12, 17.333, 4, 8}},
+	},
+
+	clock = {
+		{"ring", 14, 15.5, 9.4, 2},
+		{"rect", 11, 2, 6, 2},
+		{"rect", 13, 2, 2, 4.5},
+		{"line", 21, 7.2, 22.8, 5.4, 2},
+		{"rect", 13, 9.5, 2, 7},
+		{"line", 14, 15.5, 17.6, 18.2, 2},
+	},
+
+	film = {
+		{"rect", 2, 5, 24, 18},
+		{"cut", {"rect", 8, 7, 12, 14}},
+		{"cut", {"rect", 4, 7, 2, 2}},
+		{"cut", {"rect", 4, 11, 2, 2}},
+		{"cut", {"rect", 4, 15, 2, 2}},
+		{"cut", {"rect", 4, 19, 2, 2}},
+		{"cut", {"rect", 22, 7, 2, 2}},
+		{"cut", {"rect", 22, 11, 2, 2}},
+		{"cut", {"rect", 22, 15, 2, 2}},
+		{"cut", {"rect", 22, 19, 2, 2}},
+		{"poly", {11.5, 9.8, 18, 14, 11.5, 18.2}},
 	},
 
 	search = {
@@ -10862,7 +11109,8 @@ export type WindowOptions = {
 export type TabOptions = {
 	Name: string,
 	-- Shown instead of the name. Either a built-in icon name from Icons.luau ("crosshair", "eye",
-	-- "globe", "gear", "user", "sliders", "bolt", "list", "shield") or an image ("rbxassetid://...").
+	-- "globe", "gear", "user", "sliders", "bolt", "list", "shield",
+	-- "house", "clock", "film") or an image ("rbxassetid://...").
 	Icon: string?,
 }
 
@@ -10923,6 +11171,8 @@ export type KeybindOptions = {
 	-- "Always" = always on, "Hold" = on while held, "Toggle" = press to flip, "OffHold" = on unless held.
 	-- The user can change it by right-clicking the keybind.
 	Mode: ("Always" | "Hold" | "Toggle" | "OffHold")?,
+	-- false hides the right-click mode menu, for keys that only open something.
+	Modes: boolean?,
 	-- Called with true/false when the bind activates/deactivates.
 	Callback: ((active: boolean) -> ())?,
 }
@@ -10936,6 +11186,12 @@ export type ColorPickerOptions = {
 
 export type WatermarkOptions = {
 	Title: string?,
+}
+
+-- X counts back from the right edge of the screen, Y down from the top.
+export type WatermarkPosition = {
+	X: number,
+	Y: number,
 }
 
 export type NotifyOptions = {
@@ -11134,6 +11390,8 @@ local Types = require("Packages/Sense/Types")
 local Util = require("Packages/Sense/Util")
 
 local UPDATE_INTERVAL = 0.5
+local EDGE_WIDTH = 200
+local EDGE_HEIGHT = 30
 
 local create = Util.create
 
@@ -11242,6 +11500,34 @@ function Watermark.new(library: any, options: Types.WatermarkOptions): any
 	return self
 end
 
+-- Where the user dragged it, or nil while it sits in its default spot.
+function Watermark.getPosition(): Types.WatermarkPosition?
+	if not lastPosition then
+		return nil
+	end
+
+	return {
+		X = -lastPosition.X.Offset,
+		Y = lastPosition.Y.Offset
+	}
+end
+
+function Watermark.setPosition(library: any, position: Types.WatermarkPosition): UDim2
+	local bounds = library:GetGui().AbsoluteSize
+	local x = tonumber(position.X) or 12
+	local y = tonumber(position.Y) or 12
+
+	if bounds.X > 0 and bounds.Y > 0 then
+		x = math.clamp(x, 0, math.max(0, bounds.X - EDGE_WIDTH))
+		y = math.clamp(y, 0, math.max(0, bounds.Y - EDGE_HEIGHT))
+	end
+
+	local spot = UDim2.new(1, -math.round(x), 0, math.round(y))
+	lastPosition = spot
+
+	return spot
+end
+
 function Watermark.SetVisible(self: any, visible: boolean)
 	self.Root.Visible = visible
 end
@@ -11274,6 +11560,7 @@ local Util = require("Packages/Sense/Util")
 ----- Constants -----
 local DEFAULT_SIZE = Vector2.new(660, 560)
 local MIN_SIZE = Vector2.new(480, 360)
+local SCREEN_MARGIN = 20
 local TAB_WIDTH = 74
 local STRIP_HEIGHT = 2
 local TAB_PADDING = 10
@@ -11287,6 +11574,20 @@ local create = Util.create
 local Window = {}
 Window.__index = Window
 
+-- Shrinks the starting size on small screens so the whole window, borders included, stays reachable.
+local function fit(size: Vector2): Vector2
+	local camera = workspace.CurrentCamera
+	local screen = if camera then camera.ViewportSize else Vector2.zero
+	if screen.X < MIN_SIZE.X or screen.Y < MIN_SIZE.Y then
+		return size
+	end
+
+	return Vector2.new(
+		math.clamp(size.X, MIN_SIZE.X, math.max(MIN_SIZE.X, screen.X - SCREEN_MARGIN)),
+		math.clamp(size.Y, MIN_SIZE.Y, math.max(MIN_SIZE.Y, screen.Y - SCREEN_MARGIN))
+	)
+end
+
 function Window.new(library: any, options: Types.WindowOptions): any
 	local self: any = setmetatable({}, Window)
 	self.Library = library
@@ -11296,7 +11597,7 @@ function Window.new(library: any, options: Types.WindowOptions): any
 	self.Visible = true
 	self.ToggleKey = options.ToggleKey or Enum.KeyCode.RightShift
 
-	local size = options.Size or DEFAULT_SIZE
+	local size = fit(options.Size or DEFAULT_SIZE)
 	local gui = library:GetGui()
 
 	-- CanvasGroup so the whole window can fade with GroupTransparency.
@@ -11757,6 +12058,19 @@ function Library:SetWatermark(options: (WatermarkOptions | boolean)?): any
 	return self._watermark
 end
 
+-- Where the watermark was dragged to, for saving. nil while it is in its default corner.
+function Library:GetWatermarkPosition(): Types.WatermarkPosition?
+	return Watermark.getPosition()
+end
+
+function Library:SetWatermarkPosition(position: Types.WatermarkPosition)
+	local spot = Watermark.setPosition(self, position)
+
+	if self._watermark then
+		self._watermark.Root.Position = spot
+	end
+end
+
 function Library:GetConfig(): {[string]: any}
 	local config: {[string]: any} = {}
 	for flag, element in self.Elements do
@@ -12099,9 +12413,15 @@ return Trove
 end
 
 __modules["UI/HomeTab"] = function()
-local Config = require("Config")
+local Services = require("Util/Services")
 local Version = require("Util/Version")
+local Shorten = require("Util/Shorten")
 local Changelog = require("Changelog")
+
+local MarketplaceService = Services.MarketplaceService
+
+local MAX_LINE = 38
+local REFRESH = 0.5
 
 local HomeTab = {}
 
@@ -12118,47 +12438,90 @@ local function executorName()
 	return tostring(name) .. (version and (" " .. tostring(version)) or "")
 end
 
-function HomeTab.build(Window, features)
-	local Tab = Window:AddTab({
-		Name = "Home",
-		Icon = "list"
-	})
-
+local function buildInfo(Tab, trove)
 	local Info = Tab:AddGroupbox({
 		Name = Version.Label,
 		Side = "Left"
 	})
 
-	Info:AddLabel({
-		Text = "Executor: " .. executorName()
+	local gameLabel = Info:AddLabel({
+		Text = "Game: ..."
 	})
 
 	Info:AddLabel({
-		Text = "Game: " .. game.GameId
+		Text = "Game ID: " .. game.GameId
 	})
 
 	Info:AddLabel({
-		Text = "Place: " .. game.PlaceId
+		Text = "Place ID: " .. game.PlaceId
 	})
 
 	Info:AddLabel({
-		Text = "Toggle UI: " .. Config.ToggleKey.Name
+		Text = Shorten("Executor: " .. executorName(), MAX_LINE)
 	})
 
-	local List = Tab:AddGroupbox({
-		Name = "Features", 
-		Side = "Right"
+	trove:Spawn(function()
+		local ok, info = pcall(MarketplaceService.GetProductInfo, MarketplaceService, game.PlaceId)
+		local name = ok and type(info) == "table" and info.Name or "unknown"
+		gameLabel:Set(Shorten("Game: " .. name, MAX_LINE))
+	end)
+end
+
+local function buildStatus(Tab, ctx, features)
+	local Status = Tab:AddGroupbox({
+		Name = "Status",
+		Side = "Left"
 	})
 
-	for _, feature in ipairs(features) do
-		List:AddLabel({
-			Text = feature.Title
+	local rows = {}
+
+	local function addRow(getText)
+		local text = getText()
+		table.insert(rows, {
+			label = Status:AddLabel({ Text = text }),
+			text = text,
+			getText = getText
 		})
 	end
 
+	addRow(function()
+		return "Menu key: " .. ctx.Window.ToggleKey.Name
+	end)
+
+	for _, feature in ipairs(features) do
+		if feature.status then
+			for i in feature.status() do
+				addRow(function()
+					return feature.status()[i]
+				end)
+			end
+		end
+	end
+
+	local function refresh()
+		for _, row in rows do
+			local ok, text = pcall(row.getText)
+			if ok and text ~= row.text then
+				row.text = text
+				row.label:Set(text)
+			end
+		end
+	end
+
+	ctx.trove:Spawn(function()
+		while true do
+			if Tab.Selected and ctx.Window.Visible then
+				refresh()
+			end
+			task.wait(REFRESH)
+		end
+	end)
+end
+
+local function buildChangelog(Tab)
 	local Log = Tab:AddGroupbox({
 		Name = "Changelog",
-		Side = "Left"
+		Side = "Right"
 	})
 
 	for i, release in ipairs(Changelog) do
@@ -12177,6 +12540,17 @@ function HomeTab.build(Window, features)
 			})
 		end
 	end
+end
+
+function HomeTab.build(ctx, features)
+	local Tab = ctx.Window:AddTab({
+		Name = "Home",
+		Icon = "house"
+	})
+
+	buildInfo(Tab, ctx.trove)
+	buildStatus(Tab, ctx, features)
+	buildChangelog(Tab)
 
 	return Tab
 end
@@ -12193,23 +12567,27 @@ local ConfirmButton = require("Util/ConfirmButton")
 
 local SettingsTab = {}
 
-function SettingsTab.build(Window, ctx, features)
-	local Sense, notify = ctx.Sense, ctx.notify
-	local Tab = Window:AddTab({
-		Name = "Settings",
-		Icon = "gear"
-	})
-
+local function buildMenu(Tab, ctx)
+	local Sense, Window, notify = ctx.Sense, ctx.Window, ctx.notify
 	local Menu = Tab:AddGroupbox({
 		Name = "Menu",
 		Side = "Left"
 	})
 
-	Menu:AddKeybind({
+	local menuKey = Menu:AddKeybind({
 		Text = "Menu key",
 		Flag = "MenuKey",
-		Default = Config.ToggleKey
-	}):OnChanged(function(key)
+		Default = Config.ToggleKey,
+		Modes = false
+	})
+
+	menuKey:OnChanged(function(key)
+		if key == Enum.KeyCode.Unknown then
+			menuKey:Set(Window.ToggleKey, true)
+			notify("Menu key", "The menu needs a key to open again, so it stays on " .. Window.ToggleKey.Name .. ".")
+			return
+		end
+
 		Window:SetToggleKey(key)
 	end)
 
@@ -12238,7 +12616,10 @@ function SettingsTab.build(Window, ctx, features)
 	ConfirmButton(Menu, "Unload", function()
 		Sense:Unload()
 	end)
+end
 
+local function buildConfigs(Tab, ctx)
+	local Sense, notify = ctx.Sense, ctx.notify
 	local Box = Tab:AddGroupbox({
 		Name = "Configs",
 		Side = "Right"
@@ -12260,26 +12641,26 @@ function SettingsTab.build(Window, ctx, features)
 			end
 		end,
 	})
-	local list = LazyDropdown.wrap(dropdown, Configs.list)
-
-	local autoloadLabel = Box:AddLabel({
-		Text = "Autoload: none"
-	})
-
-	local function refreshAutoload()
-		autoloadLabel:Set("Autoload: " .. (Configs.getAutoload() or "none"))
-	end
 
 	local function current()
-		return Sense.Flags.ConfigName
+		return nameBox.Value
 	end
+
+	local list = LazyDropdown.wrap(dropdown, Configs.list, current)
+
+	nameBox:OnChanged(function()
+		list.rebuild()
+	end)
 
 	Box:AddButton({
 		Text = "Save",
 		Callback = function()
 			local ok, result = Configs.save(Sense, current())
+			if ok then
+				nameBox:Set(result, true)
+				list.rebuild()
+			end
 			notify(ok and "Config saved" or "Save failed", result)
-			list.markDirty()
 		end,
 	})
 
@@ -12292,23 +12673,23 @@ function SettingsTab.build(Window, ctx, features)
 		end,
 	})
 
-	ConfirmButton(Box, "Delete", function()
-		local ok, result = Configs.delete(current())
-		notify(ok and "Config deleted" or "Delete failed", result)
-		list.markDirty()
-		refreshAutoload()
-	end)
+	Box:AddDivider()
+
+	local autoloadLabel = Box:AddLabel({
+		Text = "Autoload: none"
+	})
+
+	local function refreshAutoload()
+		autoloadLabel:Set("Autoload: " .. (Configs.getAutoload() or "none"))
+	end
 
 	Box:AddButton({
 		Text = "Set as autoload",
 		Callback = function()
-			local name = current()
-			if not name or name == "" then
-				notify("Autoload", "Type or pick a config name first.")
-				return
+			local ok, result = Configs.setAutoload(current())
+			if not ok then
+				notify("Autoload not set", result)
 			end
-
-			Configs.setAutoload(name)
 			refreshAutoload()
 		end,
 	})
@@ -12316,13 +12697,37 @@ function SettingsTab.build(Window, ctx, features)
 	Box:AddButton({
 		Text = "Clear autoload",
 		Callback = function()
-			Configs.setAutoload(nil)
+			Configs.clearAutoload()
 			refreshAutoload()
 		end,
 	})
 
+	Box:AddDivider()
+
+	ConfirmButton(Box, "Delete", function()
+		local ok, result = Configs.delete(current())
+		if ok then
+			nameBox:Set("", true)
+			list.rebuild()
+			refreshAutoload()
+		end
+		notify(ok and "Config deleted" or "Delete failed", result)
+	end)
+
+	refreshAutoload()
+end
+
+function SettingsTab.build(ctx, features)
+	local Tab = ctx.Window:AddTab({
+		Name = "Settings",
+		Icon = "gear"
+	})
+
+	buildMenu(Tab, ctx)
+	buildConfigs(Tab, ctx)
+
 	local ignore = {
-		"ConfigName", 
+		"ConfigName",
 		"ConfigList"
 	}
 
@@ -12333,19 +12738,8 @@ function SettingsTab.build(Window, ctx, features)
 	end
 
 	Configs.ignore(ignore)
-	refreshAutoload()
 
 	return Tab
-end
-
-function SettingsTab.autoload(ctx)
-	local name = Configs.getAutoload()
-	if not name then
-		return
-	end
-
-	local ok, result = Configs.load(ctx.Sense, name)
-	ctx.notify(ok and "Autoloaded config" or "Autoload failed", result)
 end
 
 return SettingsTab
@@ -12370,33 +12764,18 @@ end
 __modules["Util/Configs"] = function()
 local Services = require("Util/Services")
 local Config = require("Config")
+local Storage = require("Util/Storage")
 
 local HttpService = Services.HttpService
+
+local WATERMARK = "WatermarkPosition"
 
 local Configs = {}
 
 local ignored = {}
 
-local function gameKey()
-	return tostring(game.GameId ~= 0 and game.GameId or game.PlaceId)
-end
-
 local function folder()
-	return Config.ConfigFolder .. "/" .. gameKey()
-end
-
-local function ensureFolder()
-	if not makefolder then
-		return
-	end
-
-	local path = ""
-	for part in folder():gmatch("[^/]+") do
-		path = path == "" and part or (path .. "/" .. part)
-		if not (isfolder and isfolder(path)) then
-			pcall(makefolder, path)
-		end
-	end
+	return Config.ConfigFolder .. "/" .. Storage.gameKey()
 end
 
 local function clean(name)
@@ -12407,6 +12786,14 @@ end
 
 local function pathOf(name)
 	return folder() .. "/" .. name .. ".json"
+end
+
+local function autoloadPath()
+	return folder() .. "/autoload.txt"
+end
+
+local function exists(path)
+	return isfile ~= nil and isfile(path)
 end
 
 local function strip(data)
@@ -12428,7 +12815,7 @@ function Configs.list()
 		return {}
 	end
 
-	ensureFolder()
+	Storage.makeFolder(folder())
 
 	local ok, files = pcall(listfiles, folder())
 	local names = {}
@@ -12451,22 +12838,14 @@ function Configs.save(Sense, name)
 		return false, "Type a config name first."
 	end
 
-	if not writefile then
-		return false, "writefile is not available."
-	end
+	local data = strip(Sense:GetConfig())
+	data[WATERMARK] = Sense:GetWatermarkPosition()
 
-	ensureFolder()
-
-	local ok, encoded = pcall(HttpService.JSONEncode, HttpService, strip(Sense:GetConfig()))
+	local ok, err = Storage.writeJson(pathOf(name), data)
 	if not ok then
-		return false, tostring(encoded)
+		return false, err
 	end
 
-	local written, err = pcall(writefile, pathOf(name), encoded)
-	if not written then
-		return false, tostring(err)
-	end
-	
 	return true, name
 end
 
@@ -12475,60 +12854,79 @@ function Configs.load(Sense, name)
 	if name == "" then
 		return false, "Pick a config first."
 	end
-	if not (readfile and isfile and isfile(pathOf(name))) then
+
+	local raw = Storage.read(pathOf(name))
+	if not raw then
 		return false, "No config named " .. name .. "."
 	end
-	local ok, data = pcall(function()
-		return HttpService:JSONDecode(readfile(pathOf(name)))
-	end)
+
+	local ok, data = pcall(HttpService.JSONDecode, HttpService, raw)
 	if not ok or type(data) ~= "table" then
 		return false, "That config file is broken."
 	end
+
+	local spot = data[WATERMARK]
+	data[WATERMARK] = nil
+
 	local applied, err = pcall(Sense.LoadConfig, Sense, strip(data))
 	if not applied then
 		return false, tostring(err)
 	end
+
+	if type(spot) == "table" then
+		Sense:SetWatermarkPosition(spot)
+	end
+
 	return true, name
 end
 
 function Configs.delete(name)
 	name = clean(name)
-	if name == "" or not (delfile and isfile and isfile(pathOf(name))) then
+	if name == "" then
+		return false, "Pick a config first."
+	end
+	if not (delfile and exists(pathOf(name))) then
 		return false, "No config named " .. name .. "."
 	end
+
 	local ok, err = pcall(delfile, pathOf(name))
 	if not ok then
 		return false, tostring(err)
 	end
 	if Configs.getAutoload() == name then
-		Configs.setAutoload(nil)
+		Configs.clearAutoload()
 	end
+
 	return true, name
 end
 
 function Configs.getAutoload()
-	local file = folder() .. "/autoload.txt"
-	if not (readfile and isfile and isfile(file)) then
-		return nil
-	end
-	local ok, name = pcall(readfile, file)
-	name = ok and clean(name) or ""
+	local name = clean(Storage.read(autoloadPath()))
+
 	return name ~= "" and name or nil
 end
 
 function Configs.setAutoload(name)
-	local file = folder() .. "/autoload.txt"
-	if not name then
-		if delfile and isfile and isfile(file) then
-			pcall(delfile, file)
-		end
-		return true
+	name = clean(name)
+	if name == "" then
+		return false, "Type or pick a config name first."
 	end
-	if not writefile then
-		return false
+	if not exists(pathOf(name)) then
+		return false, "Save a config named " .. name .. " first."
 	end
-	ensureFolder()
-	return (pcall(writefile, file, clean(name)))
+
+	local ok, err = Storage.write(autoloadPath(), name)
+	if not ok then
+		return false, err
+	end
+
+	return true, name
+end
+
+function Configs.clearAutoload()
+	if delfile and exists(autoloadPath()) then
+		pcall(delfile, autoloadPath())
+	end
 end
 
 return Configs
@@ -12584,7 +12982,7 @@ local function same(a, b)
 	return true
 end
 
-function LazyDropdown.wrap(dropdown, getValues)
+function LazyDropdown.wrap(dropdown, getValues, getSelected)
 	local self = {
 		dirty = true,
 		last = nil
@@ -12597,6 +12995,10 @@ function LazyDropdown.wrap(dropdown, getValues)
 		if not same(self.last, values) then
 			self.last = values
 			dropdown:SetOptions(values)
+		end
+
+		if getSelected then
+			dropdown:Set(getSelected(), true)
 		end
 	end
 
@@ -12659,6 +13061,126 @@ return setmetatable(Services, {
 })
 end
 
+__modules["Util/Shorten"] = function()
+return function(text, max)
+	if #text > max then
+		return text:sub(1, max - 3) .. "..."
+	end
+
+	return text
+end
+end
+
+__modules["Util/Storage"] = function()
+local Services = require("Util/Services")
+
+local HttpService = Services.HttpService
+
+local Storage = {}
+
+local queued = {}
+
+function Storage.gameKey()
+	return game.GameId ~= 0 and game.GameId or game.PlaceId
+end
+
+function Storage.makeFolder(folder)
+	if not makefolder then
+		return
+	end
+
+	local path = ""
+	for part in folder:gmatch("[^/]+") do
+		path = path == "" and part or (path .. "/" .. part)
+		if not (isfolder and isfolder(path)) then
+			pcall(makefolder, path)
+		end
+	end
+end
+
+function Storage.write(path, text)
+	if not writefile then
+		return false, "writefile is not available"
+	end
+
+	Storage.makeFolder(path:match("^(.*)/[^/]+$") or "")
+
+	local ok, err = pcall(writefile, path, text)
+	if not ok then
+		return false, tostring(err)
+	end
+
+	return true
+end
+
+function Storage.writeJson(path, data)
+	local ok, encoded = pcall(HttpService.JSONEncode, HttpService, data)
+	if not ok then
+		return false, tostring(encoded)
+	end
+
+	return Storage.write(path, encoded)
+end
+
+function Storage.read(path)
+	if not (readfile and isfile) then
+		return nil
+	end
+
+	local ok, raw = pcall(function()
+		return isfile(path) and readfile(path) or nil
+	end)
+
+	return ok and raw or nil
+end
+
+function Storage.readJson(...)
+	for _, path in ipairs({ ... }) do
+		local raw = Storage.read(path)
+		if raw then
+			local ok, data = pcall(HttpService.JSONDecode, HttpService, raw)
+			if ok and type(data) == "table" then
+				return data
+			end
+
+			Storage.write((path:gsub("%.json$", ".broken.json")), raw)
+
+			return nil
+		end
+	end
+
+	return nil
+end
+
+local function run(path)
+	local getData = queued[path]
+	if getData then
+		queued[path] = nil
+		Storage.writeJson(path, getData())
+	end
+end
+
+function Storage.queue(path, seconds, getData)
+	if queued[path] or not writefile then
+		return
+	end
+
+	queued[path] = getData
+	task.delay(seconds, run, path)
+end
+
+function Storage.flush()
+	for path in table.clone(queued) do
+		local ok, err = pcall(run, path)
+		if not ok then
+			warn("[w_w] save failed:", err)
+		end
+	end
+end
+
+return Storage
+end
+
 __modules["Util/Version"] = function()
 local Config = require("Config")
 local Build = require("Build")
@@ -12676,13 +13198,20 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "706318c"
+	Id = "6f84fe0"
 }
 end
 
 do
+if not game:IsLoaded() then
+	game.Loaded:Wait()
+end
+
 local Config = require("Config")
+local Services = require("Util/Services")
 local Version = require("Util/Version")
+local Configs = require("Util/Configs")
+local Storage = require("Util/Storage")
 local Trove = require("Packages/Trove")
 local Sense = require("Packages/Sense")
 local Features = require("Features/List")
@@ -12724,7 +13253,7 @@ local ctx = {
 	notify = notify
 }
 
-HomeTab.build(Window, Features)
+HomeTab.build(ctx, Features)
 for _, feature in ipairs(Features) do
 	local Tab = Window:AddTab({
 		Name = feature.Title,
@@ -12736,13 +13265,14 @@ for _, feature in ipairs(Features) do
 		notify(feature.Title .. " failed to load", tostring(err), 8)
 	end
 end
-SettingsTab.build(Window, ctx, Features)
+SettingsTab.build(ctx, Features)
 
 local function unload()
 	Sense:Unload()
 end
 
 Sense:OnUnload(function()
+	Storage.flush()
 	trove:Clean()
 
 	if env.__w_wUnload == unload then
@@ -12751,6 +13281,14 @@ Sense:OnUnload(function()
 end)
 env.__w_wUnload = unload
 
-notify(Version.Label, "Loaded. Press " .. Config.ToggleKey.Name .. " to hide or show.", 5)
-SettingsTab.autoload(ctx)
+trove:Connect(Services.Players.LocalPlayer.OnTeleport, Storage.flush)
+
+local autoload = Configs.getAutoload()
+local loadedText = "Loaded."
+if autoload then
+	local ok, result = Configs.load(Sense, autoload)
+	loadedText = ok and string.format("Loaded with config %s.", result) or "Loaded, but autoload failed: " .. result
+end
+
+notify(Version.Label, string.format("%s Press %s to hide or show.", loadedText, Window.ToggleKey.Name), 5)
 end

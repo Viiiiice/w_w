@@ -13,7 +13,8 @@ export type WindowOptions = {
 export type TabOptions = {
 	Name: string,
 	-- Shown instead of the name. Either a built-in icon name from Icons.luau ("crosshair", "eye",
-	-- "globe", "gear", "user", "sliders", "bolt", "list", "shield") or an image ("rbxassetid://...").
+	-- "globe", "gear", "user", "sliders", "bolt", "list", "shield",
+	-- "house", "clock", "film") or an image ("rbxassetid://...").
 	Icon: string?,
 }
 
@@ -74,6 +75,8 @@ export type KeybindOptions = {
 	-- "Always" = always on, "Hold" = on while held, "Toggle" = press to flip, "OffHold" = on unless held.
 	-- The user can change it by right-clicking the keybind.
 	Mode: ("Always" | "Hold" | "Toggle" | "OffHold")?,
+	-- false hides the right-click mode menu, for keys that only open something.
+	Modes: boolean?,
 	-- Called with true/false when the bind activates/deactivates.
 	Callback: ((active: boolean) -> ())?,
 }
@@ -87,6 +90,12 @@ export type ColorPickerOptions = {
 
 export type WatermarkOptions = {
 	Title: string?,
+}
+
+-- X counts back from the right edge of the screen, Y down from the top.
+export type WatermarkPosition = {
+	X: number,
+	Y: number,
 }
 
 export type NotifyOptions = {

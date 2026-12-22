@@ -1,5 +1,22 @@
 return {
 	{
+		Version = "2.3.0",
+		Date = "2026-12-21",
+		Changes = {
+			"New Reactions tab: Learn from damage, Guess from motion and Saved reactions, with a search and a filter by where the timing came from",
+			"Auto react is grouped into When to react, Timing, Attack blocking, Keys, Hitboxes and Hitbox view",
+			"Animations: the list and its search sit together, with Logging and Export on their own",
+			"Home shows a live status, the game's name and the menu key you actually use",
+			"New tab icons: house, shield, stopwatch, film strip and an eye for Visuals",
+			"Reactions, logged animations and NPC names are saved right away when you teleport or unload",
+			"Parry and Dash keys accept lowercase and numbers, and a typo keeps the old key",
+			"The menu key can't be cleared anymore, so you can't lock yourself out",
+			"Configs remember where you dragged the watermark, and autoload only takes a config that exists",
+			"Dropdowns open upwards near the bottom of the screen and say when they're empty",
+			"Unloading stops an animation you were playing on yourself"
+		}
+	},
+	{
 		Version = "2.2.5",
 		Date = "2026-12-20",
 		Changes = {

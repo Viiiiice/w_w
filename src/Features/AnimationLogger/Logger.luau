@@ -1,8 +1,6 @@
-local Services = require("Util/Services")
 local Config = require("Config")
+local Storage = require("Util/Storage")
 local Signal = require("Packages/Signal")
-
-local HttpService = Services.HttpService
 
 local Logger = {
 	paused = false,
@@ -16,14 +14,10 @@ local Logger = {
 	Loaded = Signal.new(),
 }
 
-local saveQueued = false
-
-local function gameKey()
-	return game.GameId ~= 0 and game.GameId or game.PlaceId
-end
+local loaded = false
 
 local function path(id)
-	return string.format("%s/%d.json", Config.AnimationLogger.SaveFolder, id or gameKey())
+	return string.format("%s/%d.json", Config.AnimationLogger.SaveFolder, id or Storage.gameKey())
 end
 
 local GENERIC_NAMES = { [""] = true, Animation = true, AnimationTrack = true }
@@ -32,27 +26,19 @@ local function cleanId(raw)
 	return tostring(raw):match("%d+")
 end
 
-function Logger.save()
-	if saveQueued or not writefile then
-		return
+local function names()
+	local out = {}
+	for id, e in pairs(Logger.entries) do
+		out[id] = e.name
 	end
-	saveQueued = true
-	task.delay(2, function()
-		saveQueued = false
-		local folder = Config.AnimationLogger.SaveFolder
-		if makefolder and not (isfolder and isfolder(folder)) then
-			pcall(makefolder, Config.RootFolder)
-			pcall(makefolder, folder)
-		end
-		local out = {}
-		for id, e in pairs(Logger.entries) do
-			out[id] = e.name
-		end
-		local ok, encoded = pcall(HttpService.JSONEncode, HttpService, out)
-		if ok then
-			pcall(writefile, path(), encoded)
-		end
-	end)
+
+	return out
+end
+
+function Logger.save()
+	if loaded then
+		Storage.queue(path(), 2, names)
+	end
 end
 
 local function add(id, name)
@@ -93,24 +79,14 @@ function Logger.seed(ids)
 end
 
 function Logger.load()
-	if not (readfile and isfile) then
+	if loaded then
 		return 0
 	end
-	local ok, raw = pcall(function()
-		for _, file in ipairs({ path(), path(game.PlaceId) }) do
-			if isfile(file) then
-				return readfile(file)
-			end
-		end
-	end)
-	if not ok or not raw then
-		return 0
-	end
-	local decoded, data = pcall(HttpService.JSONDecode, HttpService, raw)
-	if not decoded or type(data) ~= "table" then
-		return 0
-	end
-	return Logger.seed(data)
+	loaded = true
+
+	local data = Storage.readJson(path(), path(game.PlaceId))
+
+	return data and Logger.seed(data) or 0
 end
 
 function Logger.log(rawId, name, owner)

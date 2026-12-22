@@ -1,34 +1,29 @@
-local Logger = require("Features/AnimationLogger/Logger")
-local LazyDropdown = require("Util/LazyDropdown")
-local ConfirmButton = require("Util/ConfirmButton")
-local PreviewWindow = require("Features/AnimationLogger/PreviewWindow")
 local Reactions = require("Features/AutoReact/Reactions")
 local Engine = require("Features/AutoReact/Engine")
 local HitboxView = require("Features/AutoReact/HitboxView")
 local GameMoves = require("Features/AutoReact/GameMoves")
 
+local DIGITS = { "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", [0] = "Zero" }
+
 local AutoReact = {
 	Title = "Auto react",
-	Icon = "bolt",
-	IgnoreOptions = { "ReactSaved" },
+	Icon = "shield",
 }
 
-local function labelFor(id)
-	local entry = Logger.get(id)
-	local name = entry and entry.name or "Unknown"
-	return string.format("%s [%s] - %s", name, id, Reactions.describe(id))
+local function keyName(text)
+	local wanted = text:gsub("%s", ""):lower()
+	wanted = (DIGITS[tonumber(wanted)] or wanted):lower()
+
+	for _, code in Enum.KeyCode:GetEnumItems() do
+		if code ~= Enum.KeyCode.Unknown and code.Name:lower() == wanted then
+			return code.Name
+		end
+	end
+
+	return nil
 end
 
-function AutoReact.build(Tab, ctx)
-	local trove, notify = ctx.trove, ctx.notify
-	local settings = Engine.settings
-	local state = {
-		labelToId = {},
-		selectedId = nil,
-		summaryDirty = true,
-		notifyLearn = true,
-	}
-
+local function buildMain(Tab, settings)
 	local Main = Tab:AddGroupbox({ Name = "Auto react", Side = "Left" })
 
 	Main:AddToggle({
@@ -40,12 +35,23 @@ function AutoReact.build(Tab, ctx)
 		end,
 	}):AddKeybind({ Flag = "ReactEnabledKey", Mode = "Toggle" })
 
+	Main:AddDivider()
+
 	Main:AddToggle({
 		Text = "React to learned animations",
 		Flag = "ReactUseLearned",
 		Default = settings.useLearned,
 		Callback = function(value)
 			settings.useLearned = value
+		end,
+	})
+
+	Main:AddToggle({
+		Text = "React to motion guesses",
+		Flag = "ReactUseSuggested",
+		Default = settings.useSuggested,
+		Callback = function(value)
+			settings.useSuggested = value
 		end,
 	})
 
@@ -57,70 +63,12 @@ function AutoReact.build(Tab, ctx)
 			settings.useGameMoves = value
 		end,
 	})
+end
 
-	Main:AddToggle({
-		Text = "Only when they face me",
-		Flag = "ReactFacing",
-		Default = settings.facingOnly,
-		Callback = function(value)
-			settings.facingOnly = value
-		end,
-	})
+local function buildConditions(Tab, settings)
+	local When = Tab:AddGroupbox({ Name = "When to react", Side = "Left" })
 
-	Main:AddToggle({
-		Text = "Cancel on feint",
-		Flag = "ReactFeint",
-		Default = settings.cancelOnFeint,
-		Callback = function(value)
-			settings.cancelOnFeint = value
-		end,
-	})
-
-	Main:AddToggle({
-		Text = "Block my attacks while parrying",
-		Flag = "ReactHoldInputs",
-		Default = settings.holdInputs,
-		Callback = function(value)
-			settings.holdInputs = value
-		end,
-	})
-
-	Main:AddToggle({
-		Text = "Also block skill keys 1-0",
-		Flag = "ReactHoldSkills",
-		Default = settings.holdSkills,
-		Callback = function(value)
-			settings.holdSkills = value
-		end,
-	})
-
-	Main:AddSlider({
-		Text = "Block after parry",
-		Flag = "ReactHoldTime",
-		Suffix = " ms",
-		Default = math.floor(settings.holdTime * 1000),
-		Min = 100,
-		Max = 1000,
-		Step = 10,
-		Callback = function(value)
-			settings.holdTime = value / 1000
-		end,
-	})
-
-	Main:AddSlider({
-		Text = "Facing angle",
-		Flag = "ReactFacingAngle",
-		Suffix = "°",
-		Default = settings.facingAngle,
-		Min = 20,
-		Max = 180,
-		Step = 1,
-		Callback = function(value)
-			settings.facingAngle = value
-		end,
-	})
-
-	Main:AddSlider({
+	When:AddSlider({
 		Text = "Range",
 		Flag = "ReactRange",
 		Suffix = " studs",
@@ -133,11 +81,49 @@ function AutoReact.build(Tab, ctx)
 		end,
 	})
 
-	Main:AddSlider({
+	When:AddToggle({
+		Text = "Only when they face me",
+		Flag = "ReactFacing",
+		Default = settings.facingOnly,
+		Callback = function(value)
+			settings.facingOnly = value
+		end,
+	})
+
+	When:AddSlider({
+		Text = "Facing angle",
+		Flag = "ReactFacingAngle",
+		Suffix = "°",
+		Default = settings.facingAngle,
+		Min = 20,
+		Max = 180,
+		Step = 1,
+		Callback = function(value)
+			settings.facingAngle = value
+		end,
+	})
+
+	When:AddToggle({
+		Text = "Cancel on feint",
+		Flag = "ReactFeint",
+		Default = settings.cancelOnFeint,
+		Callback = function(value)
+			settings.cancelOnFeint = value
+		end,
+	})
+end
+
+local function buildTiming(Tab, settings, trove)
+	local Timing = Tab:AddGroupbox({ Name = "Timing", Side = "Left" })
+
+	local pingInfo = Timing:AddLabel({ Text = "Ping: ..." })
+	local earlyInfo = Timing:AddLabel({ Text = "Pressing early: ..." })
+
+	Timing:AddSlider({
 		Text = "Press early",
 		Flag = "ReactLead",
 		Suffix = " ms",
-		Default = math.floor(settings.lead * 1000),
+		Default = math.floor(settings.lead * 1000 + 0.5),
 		Min = 0,
 		Max = 400,
 		Step = 1,
@@ -146,12 +132,7 @@ function AutoReact.build(Tab, ctx)
 		end,
 	})
 
-	local Ping = Tab:AddGroupbox({ Name = "Ping", Side = "Left" })
-
-	local pingInfo = Ping:AddLabel({ Text = "Ping: ..." })
-	local earlyInfo = Ping:AddLabel({ Text = "Pressing early: ..." })
-
-	Ping:AddDropdown({
+	Timing:AddDropdown({
 		Text = "Ping adjustment",
 		Flag = "ReactPingMode",
 		Options = { "Auto", "Manual", "Off" },
@@ -161,11 +142,11 @@ function AutoReact.build(Tab, ctx)
 		end,
 	})
 
-	Ping:AddSlider({
+	Timing:AddSlider({
 		Text = "Auto amount",
 		Flag = "ReactPingScale",
 		Suffix = "%",
-		Default = math.floor(settings.pingScale * 100),
+		Default = math.floor(settings.pingScale * 100 + 0.5),
 		Min = 0,
 		Max = 150,
 		Step = 1,
@@ -174,7 +155,7 @@ function AutoReact.build(Tab, ctx)
 		end,
 	})
 
-	Ping:AddSlider({
+	Timing:AddSlider({
 		Text = "Manual adjustment",
 		Flag = "ReactPingManual",
 		Suffix = " ms",
@@ -187,10 +168,107 @@ function AutoReact.build(Tab, ctx)
 		end,
 	})
 
-	local Boxes = Tab:AddGroupbox({ Name = "Hitboxes", Side = "Left" })
+	trove:Spawn(function()
+		local last
+		while true do
+			pcall(function()
+				local offset = math.floor(Engine.pingOffset() * 1000 + 0.5)
+				local lead = math.floor(settings.lead * 1000 + 0.5)
+				local ping = string.format("Ping: %d ms", math.floor(Engine.ping() * 1000 + 0.5))
+				local early = string.format("Pressing %d ms early (%d ping + %d)", offset + lead, offset, lead)
+				if ping .. early ~= last then
+					last = ping .. early
+					pingInfo:Set(ping)
+					earlyInfo:Set(early)
+				end
+			end)
+			task.wait(0.5)
+		end
+	end)
+end
 
-	local hitboxInfo = Boxes:AddLabel({ Text = "0 moves with a hitbox" })
+local function buildBlocking(Tab, settings)
+	local Blocking = Tab:AddGroupbox({ Name = "Attack blocking", Side = "Left" })
+
+	Blocking:AddToggle({
+		Text = "Block my attacks while parrying",
+		Flag = "ReactHoldInputs",
+		Default = settings.holdInputs,
+		Callback = function(value)
+			settings.holdInputs = value
+		end,
+	})
+
+	Blocking:AddToggle({
+		Text = "Also block skill keys 1-0",
+		Flag = "ReactHoldSkills",
+		Default = settings.holdSkills,
+		Callback = function(value)
+			settings.holdSkills = value
+		end,
+	})
+
+	Blocking:AddSlider({
+		Text = "Block after parry",
+		Flag = "ReactHoldTime",
+		Suffix = " ms",
+		Default = math.floor(settings.holdTime * 1000 + 0.5),
+		Min = 100,
+		Max = 1000,
+		Step = 10,
+		Callback = function(value)
+			settings.holdTime = value / 1000
+		end,
+	})
+end
+
+local function buildKeys(Tab, settings, notify)
+	local Keys = Tab:AddGroupbox({ Name = "Keys", Side = "Right" })
+
+	for _, action in ipairs(Reactions.ACTIONS) do
+		local box
+		box = Keys:AddTextbox({
+			Text = action .. " key",
+			Flag = "ReactKey" .. action,
+			Default = settings.keys[action],
+			Placeholder = "F",
+			Callback = function(value)
+				local name = keyName(value)
+				if name then
+					settings.keys[action] = name
+				else
+					notify("Unknown key", string.format('"%s" isn\'t a key, so %s stays on %s.', value, action, settings.keys[action]))
+				end
+				box:Set(settings.keys[action], true)
+			end,
+		})
+	end
+
+	Keys:AddDropdown({
+		Text = "Input method",
+		Flag = "ReactInputMethod",
+		Options = { "Auto", "VirtualInputManager" },
+		Default = settings.inputMethod,
+		Callback = function(value)
+			settings.inputMethod = value or "Auto"
+		end,
+	})
+
+	for _, action in ipairs(Reactions.ACTIONS) do
+		Keys:AddButton({
+			Text = "Test " .. action,
+			Callback = function()
+				Engine.send(action)
+			end,
+		})
+	end
+end
+
+local function buildHitboxes(Tab, settings, trove)
+	local Boxes = Tab:AddGroupbox({ Name = "Hitboxes", Side = "Right" })
+
 	local gameInfo = Boxes:AddLabel({ Text = "Game moves: loading" })
+	local ownInfo = Boxes:AddLabel({ Text = "Hitboxes you added: 0" })
 
 	Boxes:AddToggle({
 		Text = "Use hitboxes for range",
@@ -227,6 +305,21 @@ function AutoReact.build(Tab, ctx)
 		end,
 	})
 
+	local function updateOwn()
+		ownInfo:Set(string.format("Hitboxes you added: %d", Reactions.hitboxCount()))
+	end
+
+	trove:Connect(Reactions.Changed, updateOwn)
+	trove:Connect(GameMoves.Changed, function()
+		if GameMoves.count > 0 then
+			gameInfo:Set(string.format("Game moves: %d (%d anims)", GameMoves.count, GameMoves.animations))
+		else
+			gameInfo:Set("Game moves: none in this game")
+		end
+	end)
+end
+
+local function buildView(Tab)
 	local View = Tab:AddGroupbox({ Name = "Hitbox view", Side = "Right" })
 
 	View:AddToggle({
@@ -284,263 +377,30 @@ function AutoReact.build(Tab, ctx)
 			HitboxView.colors.outside = color
 		end,
 	})
+end
 
-	local Keys = Tab:AddGroupbox({ Name = "Keys", Side = "Right" })
+function AutoReact.build(Tab, ctx)
+	local settings = Engine.settings
 
-	for _, action in ipairs(Reactions.ACTIONS) do
-		Keys:AddTextbox({
-			Text = action .. " key",
-			Flag = "ReactKey" .. action,
-			Default = settings.keys[action],
-			Placeholder = "F",
-			Callback = function(value)
-				local ok = pcall(function()
-					return Enum.KeyCode[value]
-				end)
-				if ok and value ~= "" then
-					settings.keys[action] = value
-				end
-			end,
-		})
-	end
+	buildMain(Tab, settings)
+	buildConditions(Tab, settings)
+	buildTiming(Tab, settings, ctx.trove)
+	buildBlocking(Tab, settings)
+	buildKeys(Tab, settings, ctx.notify)
+	buildHitboxes(Tab, settings, ctx.trove)
+	buildView(Tab)
 
-	Keys:AddDropdown({
-		Text = "Input method",
-		Flag = "ReactInputMethod",
-		Options = { "Auto", "VirtualInputManager" },
-		Default = "Auto",
-		Callback = function(value)
-			settings.inputMethod = value or "Auto"
-		end,
-	})
+	Engine.start(ctx.trove)
+end
 
-	for _, action in ipairs(Reactions.ACTIONS) do
-		Keys:AddButton({
-			Text = "Test " .. action,
-			Callback = function()
-				Engine.send(action)
-			end,
-		})
-	end
+function AutoReact.status()
+	local ping = math.round(Engine.ping() * 1000)
+	local early = math.round((Engine.pingOffset() + Engine.settings.lead) * 1000)
 
-	local Learn = Tab:AddGroupbox({ Name = "Learn from damage", Side = "Right" })
-
-	Learn:AddToggle({
-		Text = "Learn from damage",
-		Flag = "ReactLearn",
-		Default = false,
-		Callback = function(value)
-			settings.learn = value
-		end,
-	})
-
-	Learn:AddDropdown({
-		Text = "Learned animations use",
-		Flag = "ReactLearnAction",
-		Options = Reactions.ACTIONS,
-		Default = settings.learnAction,
-		Callback = function(value)
-			settings.learnAction = table.find(Reactions.ACTIONS, value) and value or "Parry"
-		end,
-	})
-
-	Learn:AddSlider({
-		Text = "Max time to hit",
-		Flag = "ReactLearnWindow",
-		Suffix = "s",
-		Default = settings.learnWindow,
-		Min = 0.3,
-		Max = 4,
-		Step = 0.1,
-		Callback = function(value)
-			settings.learnWindow = value
-		end,
-	})
-
-	Learn:AddSlider({
-		Text = "Matching hits to react",
-		Flag = "ReactHitsNeeded",
-		Default = Reactions.hitsNeeded,
-		Min = 1,
-		Max = 5,
-		Step = 1,
-		Callback = function(value)
-			Reactions.hitsNeeded = value
-		end,
-	})
-
-	Learn:AddToggle({
-		Text = "React to motion guesses",
-		Flag = "ReactUseSuggested",
-		Default = settings.useSuggested,
-		Callback = function(value)
-			settings.useSuggested = value
-		end,
-	})
-
-	Learn:AddToggle({
-		Text = "Notify when something is learned",
-		Flag = "ReactNotifyLearn",
-		Default = true,
-		Callback = function(value)
-			state.notifyLearn = value
-		end,
-	})
-
-	local Saved = Tab:AddGroupbox({ Name = "Saved reactions", Side = "Right" })
-
-	local summary = Saved:AddLabel({ Text = "0 saved for this game" })
-
-	local function savedIds()
-		local ids = {}
-		for id, r in pairs(Reactions.data) do
-			if #r.markers > 0 or r.ignored or (r.hits and #r.hits > 0) then
-				table.insert(ids, id)
-			end
-		end
-		table.sort(ids)
-		return ids
-	end
-
-	local dropdown = Saved:AddDropdown({
-		Text = "Reactions",
-		Flag = "ReactSaved",
-		Options = {},
-		Callback = function(value)
-			state.selectedId = value and state.labelToId[value] or nil
-		end,
-	})
-
-	local list = LazyDropdown.wrap(dropdown, function()
-		local values, labelToId = {}, {}
-		for _, id in ipairs(savedIds()) do
-			local l = labelFor(id)
-			table.insert(values, l)
-			labelToId[l] = id
-		end
-		state.labelToId = labelToId
-		return values
-	end)
-
-	local function withSelected(fn)
-		return function()
-			if not state.selectedId then
-				notify("Nothing selected", "Pick a reaction first.")
-				return
-			end
-			fn(state.selectedId)
-		end
-	end
-
-	Saved:AddButton({
-		Text = "Open in preview",
-		Callback = withSelected(function(id)
-			local entry = Logger.get(id)
-			if entry then
-				PreviewWindow.show(entry)
-			else
-				notify("Not logged yet", "That animation hasn't played this session.")
-			end
-		end),
-	})
-
-	Saved:AddButton({
-		Text = "Ignore / unignore",
-		Callback = withSelected(function(id)
-			Reactions.setIgnored(id, not Reactions.isIgnored(id))
-		end),
-	})
-
-	local function unselect()
-		state.selectedId = nil
-		dropdown:Set(nil, true)
-	end
-
-	ConfirmButton(Saved, "Delete", function()
-		local id = state.selectedId
-		if id then
-			unselect()
-			Reactions.clear(id)
-		end
-	end)
-
-	ConfirmButton(Saved, "Delete all", function()
-		unselect()
-		Reactions.clearAll()
-	end)
-
-	trove:Connect(Reactions.Changed, function()
-		state.summaryDirty = true
-		list.markDirty()
-
-		local id = state.selectedId
-		if not id then
-			return
-		end
-		if table.find(savedIds(), id) then
-			list.rebuild()
-			dropdown:Set(labelFor(id), true)
-		else
-			unselect()
-		end
-	end)
-	trove:Connect(Logger.Loaded, function()
-		list.markDirty()
-	end)
-	trove:Connect(Logger.Added, function(entry)
-		if Reactions.get(entry.id) then
-			list.markDirty()
-		end
-	end)
-	trove:Connect(Engine.Learned, function(id, r)
-		if state.notifyLearn and r then
-			notify("Learned", labelFor(id))
-		end
-	end)
-
-	local lastPing
-	trove:Spawn(function()
-		while true do
-			if state.summaryDirty then
-				state.summaryDirty = false
-				pcall(function()
-					summary:Set(string.format("%d saved for this game", #savedIds()))
-					hitboxInfo:Set(string.format("%d move(s) with a hitbox", Reactions.hitboxCount()))
-				end)
-			end
-			pcall(function()
-				local offset = Engine.pingOffset()
-				local ping = string.format("Ping: %d ms", math.floor(Engine.ping() * 1000 + 0.5))
-				local early = string.format(
-					"Pressing %d ms early (%d + %d)",
-					math.floor((offset + settings.lead) * 1000 + 0.5),
-					math.floor(offset * 1000 + 0.5),
-					math.floor(settings.lead * 1000 + 0.5)
-				)
-				local text = ping .. early
-				if text ~= lastPing then
-					lastPing = text
-					pingInfo:Set(ping)
-					earlyInfo:Set(early)
-				end
-			end)
-			task.wait(0.5)
-		end
-	end)
-
-	Engine.start(trove)
-
-	if GameMoves.count > 0 then
-		gameInfo:Set(string.format("Game moves: %d (%d anims)", GameMoves.count, GameMoves.animations))
-	else
-		gameInfo:Set("Game moves: none in this game")
-	end
-
-	local ids = {}
-	for id in pairs(Reactions.data) do
-		ids[id] = true
-	end
-	Logger.seed(ids)
+	return {
+		"Auto react: " .. (Engine.settings.enabled and "on" or "off"),
+		string.format("Ping: %d ms, pressing %d ms early", ping, early)
+	}
 end
 
 return AutoReact

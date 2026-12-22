@@ -94,6 +94,15 @@ return function(groupbox: any, options: Types.DropdownOptions): any
 	})
 	Scroll.attach(library, list, inner, false)
 
+	local empty = Util.label({
+		Position = UDim2.fromOffset(8, 0),
+		Size = UDim2.new(1, -16, 0, OPTION_HEIGHT),
+		Text = "Nothing here yet",
+		TextColor3 = Theme.TextDark,
+		Visible = false,
+		Parent = inner,
+	})
+
 	local function isSelected(option: string): boolean
 		if multi then
 			return element.Value[option] == true
@@ -192,10 +201,18 @@ return function(groupbox: any, options: Types.DropdownOptions): any
 			element.BeforeOpen(element)
 		end
 
-		local visible = math.min(#choices, MAX_VISIBLE_OPTIONS)
+		empty.Visible = #choices == 0
+
+		-- Opens downwards, or upwards when the list would run off the bottom of the screen.
+		local height = math.clamp(#choices, 1, MAX_VISIBLE_OPTIONS) * OPTION_HEIGHT + 2
 		local origin = box.AbsolutePosition - library.Overlay.AbsolutePosition
-		popup.Position = UDim2.fromOffset(origin.X, origin.Y + box.AbsoluteSize.Y + 1)
-		popup.Size = UDim2.fromOffset(box.AbsoluteSize.X, visible * OPTION_HEIGHT + 2)
+		local top = origin.Y + box.AbsoluteSize.Y + 1
+		if top + height > library.Overlay.AbsoluteSize.Y and origin.Y - height - 1 >= 0 then
+			top = origin.Y - height - 1
+		end
+
+		popup.Position = UDim2.fromOffset(origin.X, top)
+		popup.Size = UDim2.fromOffset(box.AbsoluteSize.X, height)
 		library:OpenPopup(popup, box)
 	end)
 	library:OnAccentChanged(refresh)

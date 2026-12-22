@@ -5,7 +5,7 @@ local LazyDropdown = require("Util/LazyDropdown")
 
 local Visuals = {
 	Title = "Visuals",
-	Icon = "user",
+	Icon = "eye",
 }
 
 local function refresh()
@@ -318,6 +318,12 @@ function Visuals.build(Tab, ctx)
 
 	Esp.start(ctx.trove)
 	Draw.start(ctx.trove, ctx.Window)
+end
+
+function Visuals.status()
+	return {
+		Esp.settings.enabled and string.format("ESP: on, %d tracked", Esp.count) or "ESP: off"
+	}
 end
 
 return Visuals

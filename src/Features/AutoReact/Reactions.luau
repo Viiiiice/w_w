@@ -1,24 +1,17 @@
-local Services = require("Util/Services")
 local Config = require("Config")
+local Storage = require("Util/Storage")
 local Signal = require("Packages/Signal")
-
-local HttpService = Services.HttpService
 
 local Reactions = {
 	ACTIONS = { "Parry", "Dash" },
+	KINDS = { "Set by hand", "Learned", "Motion guesses", "Ignored" },
 	data = {},
 	hitsNeeded = Config.AutoReact.HitsNeeded,
 	Changed = Signal.new(),
 }
 
-local saveQueued = false
-
-local function gameKey()
-	return game.GameId ~= 0 and game.GameId or game.PlaceId
-end
-
 local function path(id)
-	return string.format("%s/%d.json", Config.AutoReact.Folder, id or gameKey())
+	return string.format("%s/%d.json", Config.AutoReact.Folder, id or Storage.gameKey())
 end
 
 local function cleanId(raw)
@@ -103,46 +96,18 @@ end
 
 function Reactions.load()
 	table.clear(Reactions.data)
-	if not (readfile and isfile) then
-		return
-	end
-	local ok, raw = pcall(function()
-		for _, file in ipairs({ path(), path(game.PlaceId) }) do
-			if isfile(file) then
-				return readfile(file)
-			end
-		end
-	end)
-	if not ok or not raw then
-		return
-	end
-	local decoded, data = pcall(HttpService.JSONDecode, HttpService, raw)
-	if decoded and type(data) == "table" then
-		for id, r in pairs(data) do
-			if type(r) == "table" then
-				Reactions.data[tostring(id)] = migrate(r)
-			end
+
+	for id, r in pairs(Storage.readJson(path(), path(game.PlaceId)) or {}) do
+		if type(r) == "table" then
+			Reactions.data[tostring(id)] = migrate(r)
 		end
 	end
 	Reactions.Changed:Fire()
 end
 
 function Reactions.save()
-	if saveQueued or not writefile then
-		return
-	end
-	saveQueued = true
-	task.delay(1, function()
-		saveQueued = false
-		local folder = Config.AutoReact.Folder
-		if makefolder and not (isfolder and isfolder(folder)) then
-			pcall(makefolder, Config.RootFolder)
-			pcall(makefolder, folder)
-		end
-		local ok, encoded = pcall(HttpService.JSONEncode, HttpService, Reactions.data)
-		if ok then
-			pcall(writefile, path(), encoded)
-		end
+	Storage.queue(path(), 1, function()
+		return Reactions.data
 	end)
 end
 
@@ -453,6 +418,31 @@ end
 
 function Reactions.confirmed(r)
 	return not r.learned or (r.agree or 0) >= Reactions.hitsNeeded
+end
+
+function Reactions.kind(r)
+	if r.ignored then
+		return "Ignored"
+	elseif #r.markers == 0 and not (r.hits and #r.hits > 0) then
+		return nil
+	elseif r.suggested then
+		return "Motion guesses"
+	elseif r.learned then
+		return "Learned"
+	end
+
+	return "Set by hand"
+end
+
+function Reactions.savedCount()
+	local n = 0
+	for _, r in pairs(Reactions.data) do
+		if Reactions.kind(r) then
+			n += 1
+		end
+	end
+
+	return n
 end
 
 function Reactions.describeMarker(m)

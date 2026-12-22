@@ -62,6 +62,8 @@ function GameMoves.load()
 
 	local folder = Path.find(Config.AutoReact.MoveAnimations)
 	if not moves or not folder then
+		GameMoves.Changed:Fire()
+
 		return false
 	end
 

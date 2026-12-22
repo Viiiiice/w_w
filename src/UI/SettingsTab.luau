@@ -6,23 +6,27 @@ local ConfirmButton = require("Util/ConfirmButton")
 
 local SettingsTab = {}
 
-function SettingsTab.build(Window, ctx, features)
-	local Sense, notify = ctx.Sense, ctx.notify
-	local Tab = Window:AddTab({
-		Name = "Settings",
-		Icon = "gear"
-	})
-
+local function buildMenu(Tab, ctx)
+	local Sense, Window, notify = ctx.Sense, ctx.Window, ctx.notify
 	local Menu = Tab:AddGroupbox({
 		Name = "Menu",
 		Side = "Left"
 	})
 
-	Menu:AddKeybind({
+	local menuKey = Menu:AddKeybind({
 		Text = "Menu key",
 		Flag = "MenuKey",
-		Default = Config.ToggleKey
-	}):OnChanged(function(key)
+		Default = Config.ToggleKey,
+		Modes = false
+	})
+
+	menuKey:OnChanged(function(key)
+		if key == Enum.KeyCode.Unknown then
+			menuKey:Set(Window.ToggleKey, true)
+			notify("Menu key", "The menu needs a key to open again, so it stays on " .. Window.ToggleKey.Name .. ".")
+			return
+		end
+
 		Window:SetToggleKey(key)
 	end)
 
@@ -51,7 +55,10 @@ function SettingsTab.build(Window, ctx, features)
 	ConfirmButton(Menu, "Unload", function()
 		Sense:Unload()
 	end)
+end
 
+local function buildConfigs(Tab, ctx)
+	local Sense, notify = ctx.Sense, ctx.notify
 	local Box = Tab:AddGroupbox({
 		Name = "Configs",
 		Side = "Right"
@@ -73,26 +80,26 @@ function SettingsTab.build(Window, ctx, features)
 			end
 		end,
 	})
-	local list = LazyDropdown.wrap(dropdown, Configs.list)
-
-	local autoloadLabel = Box:AddLabel({
-		Text = "Autoload: none"
-	})
-
-	local function refreshAutoload()
-		autoloadLabel:Set("Autoload: " .. (Configs.getAutoload() or "none"))
-	end
 
 	local function current()
-		return Sense.Flags.ConfigName
+		return nameBox.Value
 	end
+
+	local list = LazyDropdown.wrap(dropdown, Configs.list, current)
+
+	nameBox:OnChanged(function()
+		list.rebuild()
+	end)
 
 	Box:AddButton({
 		Text = "Save",
 		Callback = function()
 			local ok, result = Configs.save(Sense, current())
+			if ok then
+				nameBox:Set(result, true)
+				list.rebuild()
+			end
 			notify(ok and "Config saved" or "Save failed", result)
-			list.markDirty()
 		end,
 	})
 
@@ -105,23 +112,23 @@ function SettingsTab.build(Window, ctx, features)
 		end,
 	})
 
-	ConfirmButton(Box, "Delete", function()
-		local ok, result = Configs.delete(current())
-		notify(ok and "Config deleted" or "Delete failed", result)
-		list.markDirty()
-		refreshAutoload()
-	end)
+	Box:AddDivider()
+
+	local autoloadLabel = Box:AddLabel({
+		Text = "Autoload: none"
+	})
+
+	local function refreshAutoload()
+		autoloadLabel:Set("Autoload: " .. (Configs.getAutoload() or "none"))
+	end
 
 	Box:AddButton({
 		Text = "Set as autoload",
 		Callback = function()
-			local name = current()
-			if not name or name == "" then
-				notify("Autoload", "Type or pick a config name first.")
-				return
+			local ok, result = Configs.setAutoload(current())
+			if not ok then
+				notify("Autoload not set", result)
 			end
-
-			Configs.setAutoload(name)
 			refreshAutoload()
 		end,
 	})
@@ -129,13 +136,37 @@ function SettingsTab.build(Window, ctx, features)
 	Box:AddButton({
 		Text = "Clear autoload",
 		Callback = function()
-			Configs.setAutoload(nil)
+			Configs.clearAutoload()
 			refreshAutoload()
 		end,
 	})
 
+	Box:AddDivider()
+
+	ConfirmButton(Box, "Delete", function()
+		local ok, result = Configs.delete(current())
+		if ok then
+			nameBox:Set("", true)
+			list.rebuild()
+			refreshAutoload()
+		end
+		notify(ok and "Config deleted" or "Delete failed", result)
+	end)
+
+	refreshAutoload()
+end
+
+function SettingsTab.build(ctx, features)
+	local Tab = ctx.Window:AddTab({
+		Name = "Settings",
+		Icon = "gear"
+	})
+
+	buildMenu(Tab, ctx)
+	buildConfigs(Tab, ctx)
+
 	local ignore = {
-		"ConfigName", 
+		"ConfigName",
 		"ConfigList"
 	}
 
@@ -146,19 +177,8 @@ function SettingsTab.build(Window, ctx, features)
 	end
 
 	Configs.ignore(ignore)
-	refreshAutoload()
 
 	return Tab
-end
-
-function SettingsTab.autoload(ctx)
-	local name = Configs.getAutoload()
-	if not name then
-		return
-	end
-
-	local ok, result = Configs.load(ctx.Sense, name)
-	ctx.notify(ok and "Autoloaded config" or "Autoload failed", result)
 end
 
 return SettingsTab

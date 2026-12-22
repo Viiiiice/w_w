@@ -1,32 +1,17 @@
 local Services = require("Util/Services")
 local Config = require("Config")
+local Storage = require("Util/Storage")
 
 local HttpService = Services.HttpService
+
+local WATERMARK = "WatermarkPosition"
 
 local Configs = {}
 
 local ignored = {}
 
-local function gameKey()
-	return tostring(game.GameId ~= 0 and game.GameId or game.PlaceId)
-end
-
 local function folder()
-	return Config.ConfigFolder .. "/" .. gameKey()
-end
-
-local function ensureFolder()
-	if not makefolder then
-		return
-	end
-
-	local path = ""
-	for part in folder():gmatch("[^/]+") do
-		path = path == "" and part or (path .. "/" .. part)
-		if not (isfolder and isfolder(path)) then
-			pcall(makefolder, path)
-		end
-	end
+	return Config.ConfigFolder .. "/" .. Storage.gameKey()
 end
 
 local function clean(name)
@@ -37,6 +22,14 @@ end
 
 local function pathOf(name)
 	return folder() .. "/" .. name .. ".json"
+end
+
+local function autoloadPath()
+	return folder() .. "/autoload.txt"
+end
+
+local function exists(path)
+	return isfile ~= nil and isfile(path)
 end
 
 local function strip(data)
@@ -58,7 +51,7 @@ function Configs.list()
 		return {}
 	end
 
-	ensureFolder()
+	Storage.makeFolder(folder())
 
 	local ok, files = pcall(listfiles, folder())
 	local names = {}
@@ -81,22 +74,14 @@ function Configs.save(Sense, name)
 		return false, "Type a config name first."
 	end
 
-	if not writefile then
-		return false, "writefile is not available."
-	end
+	local data = strip(Sense:GetConfig())
+	data[WATERMARK] = Sense:GetWatermarkPosition()
 
-	ensureFolder()
-
-	local ok, encoded = pcall(HttpService.JSONEncode, HttpService, strip(Sense:GetConfig()))
+	local ok, err = Storage.writeJson(pathOf(name), data)
 	if not ok then
-		return false, tostring(encoded)
+		return false, err
 	end
 
-	local written, err = pcall(writefile, pathOf(name), encoded)
-	if not written then
-		return false, tostring(err)
-	end
-	
 	return true, name
 end
 
@@ -105,60 +90,79 @@ function Configs.load(Sense, name)
 	if name == "" then
 		return false, "Pick a config first."
 	end
-	if not (readfile and isfile and isfile(pathOf(name))) then
+
+	local raw = Storage.read(pathOf(name))
+	if not raw then
 		return false, "No config named " .. name .. "."
 	end
-	local ok, data = pcall(function()
-		return HttpService:JSONDecode(readfile(pathOf(name)))
-	end)
+
+	local ok, data = pcall(HttpService.JSONDecode, HttpService, raw)
 	if not ok or type(data) ~= "table" then
 		return false, "That config file is broken."
 	end
+
+	local spot = data[WATERMARK]
+	data[WATERMARK] = nil
+
 	local applied, err = pcall(Sense.LoadConfig, Sense, strip(data))
 	if not applied then
 		return false, tostring(err)
 	end
+
+	if type(spot) == "table" then
+		Sense:SetWatermarkPosition(spot)
+	end
+
 	return true, name
 end
 
 function Configs.delete(name)
 	name = clean(name)
-	if name == "" or not (delfile and isfile and isfile(pathOf(name))) then
+	if name == "" then
+		return false, "Pick a config first."
+	end
+	if not (delfile and exists(pathOf(name))) then
 		return false, "No config named " .. name .. "."
 	end
+
 	local ok, err = pcall(delfile, pathOf(name))
 	if not ok then
 		return false, tostring(err)
 	end
 	if Configs.getAutoload() == name then
-		Configs.setAutoload(nil)
+		Configs.clearAutoload()
 	end
+
 	return true, name
 end
 
 function Configs.getAutoload()
-	local file = folder() .. "/autoload.txt"
-	if not (readfile and isfile and isfile(file)) then
-		return nil
-	end
-	local ok, name = pcall(readfile, file)
-	name = ok and clean(name) or ""
+	local name = clean(Storage.read(autoloadPath()))
+
 	return name ~= "" and name or nil
 end
 
 function Configs.setAutoload(name)
-	local file = folder() .. "/autoload.txt"
-	if not name then
-		if delfile and isfile and isfile(file) then
-			pcall(delfile, file)
-		end
-		return true
+	name = clean(name)
+	if name == "" then
+		return false, "Type or pick a config name first."
 	end
-	if not writefile then
-		return false
+	if not exists(pathOf(name)) then
+		return false, "Save a config named " .. name .. " first."
 	end
-	ensureFolder()
-	return (pcall(writefile, file, clean(name)))
+
+	local ok, err = Storage.write(autoloadPath(), name)
+	if not ok then
+		return false, err
+	end
+
+	return true, name
+end
+
+function Configs.clearAutoload()
+	if delfile and exists(autoloadPath()) then
+		pcall(delfile, autoloadPath())
+	end
 end
 
 return Configs

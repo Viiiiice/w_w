@@ -14,7 +14,7 @@ local function same(a, b)
 	return true
 end
 
-function LazyDropdown.wrap(dropdown, getValues)
+function LazyDropdown.wrap(dropdown, getValues, getSelected)
 	local self = {
 		dirty = true,
 		last = nil
@@ -27,6 +27,10 @@ function LazyDropdown.wrap(dropdown, getValues)
 		if not same(self.last, values) then
 			self.last = values
 			dropdown:SetOptions(values)
+		end
+
+		if getSelected then
+			dropdown:Set(getSelected(), true)
 		end
 	end
 

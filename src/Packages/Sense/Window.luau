@@ -16,6 +16,7 @@ local Util = require(script.Parent.Util)
 ----- Constants -----
 local DEFAULT_SIZE = Vector2.new(660, 560)
 local MIN_SIZE = Vector2.new(480, 360)
+local SCREEN_MARGIN = 20
 local TAB_WIDTH = 74
 local STRIP_HEIGHT = 2
 local TAB_PADDING = 10
@@ -29,6 +30,20 @@ local create = Util.create
 local Window = {}
 Window.__index = Window
 
+-- Shrinks the starting size on small screens so the whole window, borders included, stays reachable.
+local function fit(size: Vector2): Vector2
+	local camera = workspace.CurrentCamera
+	local screen = if camera then camera.ViewportSize else Vector2.zero
+	if screen.X < MIN_SIZE.X or screen.Y < MIN_SIZE.Y then
+		return size
+	end
+
+	return Vector2.new(
+		math.clamp(size.X, MIN_SIZE.X, math.max(MIN_SIZE.X, screen.X - SCREEN_MARGIN)),
+		math.clamp(size.Y, MIN_SIZE.Y, math.max(MIN_SIZE.Y, screen.Y - SCREEN_MARGIN))
+	)
+end
+
 function Window.new(library: any, options: Types.WindowOptions): any
 	local self: any = setmetatable({}, Window)
 	self.Library = library
@@ -38,7 +53,7 @@ function Window.new(library: any, options: Types.WindowOptions): any
 	self.Visible = true
 	self.ToggleKey = options.ToggleKey or Enum.KeyCode.RightShift
 
-	local size = options.Size or DEFAULT_SIZE
+	local size = fit(options.Size or DEFAULT_SIZE)
 	local gui = library:GetGui()
 
 	-- CanvasGroup so the whole window can fade with GroupTransparency.

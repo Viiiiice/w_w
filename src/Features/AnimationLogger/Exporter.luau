@@ -1,4 +1,5 @@
 local Config = require("Config")
+local Storage = require("Util/Storage")
 
 local Exporter = {}
 
@@ -14,21 +15,12 @@ function Exporter.toText(entries)
 end
 
 function Exporter.save(entries)
-	if not writefile then
-		return false, "writefile is not available"
-	end
-
-	local folder = Config.AnimationLogger.SaveFolder
-	if makefolder and not (isfolder and isfolder(folder)) then
-		pcall(makefolder, folder)
-	end
-
-	local path = string.format("%s/%d_%s.txt", folder, game.PlaceId, os.date("%Y%m%d_%H%M%S"))
-	local ok, err = pcall(writefile, path, Exporter.toText(entries))
+	local path = string.format("%s/%d_%s.txt", Config.AnimationLogger.SaveFolder, game.PlaceId, os.date("%Y%m%d_%H%M%S"))
+	local ok, err = Storage.write(path, Exporter.toText(entries))
 	if not ok then
-		return false, tostring(err)
+		return false, err
 	end
-	
+
 	return true, path
 end
 

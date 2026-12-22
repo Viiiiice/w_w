@@ -216,6 +216,19 @@ function Library:SetWatermark(options: (WatermarkOptions | boolean)?): any
 	return self._watermark
 end
 
+-- Where the watermark was dragged to, for saving. nil while it is in its default corner.
+function Library:GetWatermarkPosition(): Types.WatermarkPosition?
+	return Watermark.getPosition()
+end
+
+function Library:SetWatermarkPosition(position: Types.WatermarkPosition)
+	local spot = Watermark.setPosition(self, position)
+
+	if self._watermark then
+		self._watermark.Root.Position = spot
+	end
+end
+
 function Library:GetConfig(): {[string]: any}
 	local config: {[string]: any} = {}
 	for flag, element in self.Elements do
