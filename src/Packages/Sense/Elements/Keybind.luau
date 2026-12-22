@@ -1,7 +1,7 @@
 -- Keybind
 -- "[E]" text on the right of a row.
---   Left click:  press a key to rebind (Escape / Backspace clears).
---   Right click: pick the mode (Always on / On hotkey / Toggle / Off hotkey).
+--   Left click:  press a key to rebind (Escape / Backspace removes the bind).
+--   Right click: pick the mode (Always on / On hotkey / Toggle / Off hotkey) or remove the bind.
 -- On a Toggle it drives the toggle; anywhere else it tracks its own Active state.
 -- Container: ReplicatedStorage.Sense.Elements
 
@@ -54,7 +54,8 @@ local SHORT_NAMES: {[string]: string} = {
 return function(parent: any, holder: Frame, options: Types.KeybindOptions): any
 	local library = parent.Library
 	local element = Base.new(parent.Groupbox, "Keybind", options.Flag, options.Default or NONE)
-	element.Mode = options.Mode or "Toggle"
+	local defaultMode = options.Mode or "Toggle"
+	element.Mode = defaultMode
 	element.Active = false
 	element.Parent = parent
 	element.Name = options.Text or parent.Text or options.Flag or "Keybind"
@@ -104,7 +105,7 @@ return function(parent: any, holder: Frame, options: Types.KeybindOptions): any
 	----- Mode menu (right click) -----
 	local menu = Util.create("Frame", {
 		Name = "KeybindModes",
-		Size = UDim2.fromOffset(MENU_WIDTH, #MODES * MODE_HEIGHT + 2),
+		Size = UDim2.fromOffset(MENU_WIDTH, (#MODES + 1) * MODE_HEIGHT + 2),
 		BackgroundColor3 = Theme.Outline,
 		Visible = false,
 		Active = true,
@@ -145,17 +146,17 @@ return function(parent: any, holder: Frame, options: Types.KeybindOptions): any
 		end
 	end
 
-	for index, mode in MODES do
+	local function menuItem(id: string, text: string, order: number, activated: () -> ()): TextButton
 		local item: TextButton = Util.create("TextButton", {
-			Name = mode.Id,
+			Name = id,
 			Size = UDim2.new(1, 0, 0, MODE_HEIGHT),
 			BackgroundColor3 = Theme.Popup,
-			Text = mode.Text,
+			Text = text,
 			FontFace = Theme.Font,
 			TextSize = Theme.TextSize,
 			TextColor3 = Theme.Text,
 			TextXAlignment = Enum.TextXAlignment.Left,
-			LayoutOrder = index,
+			LayoutOrder = order,
 			Parent = menuBody,
 		})
 		Util.padding(item, 0, 8, 0, 8)
@@ -168,12 +169,22 @@ return function(parent: any, holder: Frame, options: Types.KeybindOptions): any
 		end)
 
 		library:Connect(item.Activated, function()
-			element:SetMode(mode.Id)
+			activated()
 			library:ClosePopup()
 		end)
 
-		modeButtons[mode.Id] = item
+		return item
 	end
+
+	for index, mode in MODES do
+		modeButtons[mode.Id] = menuItem(mode.Id, mode.Text, index, function()
+			element:SetMode(mode.Id)
+		end)
+	end
+
+	menuItem("Unbind", "Remove bind", #MODES + 1, function()
+		element:Unbind()
+	end)
 
 	library:Connect(button.MouseButton2Click, function()
 		if library.Binding or options.Modes == false then
@@ -188,7 +199,7 @@ return function(parent: any, holder: Frame, options: Types.KeybindOptions): any
 		-- Open under the key text, kept on screen.
 		local screen = library.Overlay.AbsoluteSize
 		local origin = button.AbsolutePosition - library.Overlay.AbsolutePosition
-		local menuHeight = #MODES * MODE_HEIGHT + 2
+		local menuHeight = (#MODES + 1) * MODE_HEIGHT + 2
 		local x = math.clamp(origin.X, 0, math.max(0, screen.X - MENU_WIDTH))
 		local y = math.clamp(origin.Y + button.AbsoluteSize.Y + 2, 0, math.max(0, screen.Y - menuHeight))
 		menu.Position = UDim2.fromOffset(x, y)
@@ -202,6 +213,23 @@ return function(parent: any, holder: Frame, options: Types.KeybindOptions): any
 		self:_commit(key or NONE, silent)
 
 		refresh()
+	end
+
+	-- Clears the key and puts the mode back, so nothing is left holding the feature on.
+	function element:Unbind()
+		local heldOn = self.Mode == "Always" or self.Mode == "OffHold"
+		self:Set(NONE)
+
+		if options.Modes == false then
+			return
+		end
+
+		self.Mode = defaultMode
+		refreshModes()
+
+		if heldOn then
+			setActive(false)
+		end
 	end
 
 	library:Connect(button.Activated, function()
@@ -218,7 +246,9 @@ return function(parent: any, holder: Frame, options: Types.KeybindOptions): any
 		local function finish(key: Enum.KeyCode?)
 			library:Disconnect(connection)
 
-			if key then
+			if key == NONE then
+				element:Unbind()
+			elseif key then
 				element:Set(key)
 			else
 				refresh()
