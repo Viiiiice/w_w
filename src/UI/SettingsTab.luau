@@ -3,6 +3,7 @@ local Version = require("Util/Version")
 local Configs = require("Util/Configs")
 local LazyDropdown = require("Util/LazyDropdown")
 local ConfirmButton = require("Util/ConfirmButton")
+local Alerts = require("Features/Alerts")
 
 local SettingsTab = {}
 
@@ -196,6 +197,7 @@ function SettingsTab.build(ctx, features)
 	})
 
 	buildMenu(Tab, ctx)
+	Alerts.build(Tab, ctx)
 	buildConfigs(Tab, ctx)
 
 	local ignore = {
