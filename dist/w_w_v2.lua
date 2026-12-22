@@ -1,4 +1,4 @@
--- w_w v2 build 03215fd, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 29898eb, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,10 +23,10 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.8.8",
+		Version = "2.8.9",
 		Date = "2026-12-22",
 		Changes = {
-			"New Skip my own faction / race switch in Auto react, under When to react"
+			"New Sound on a mythical bite switch under Auto farm, Fishing: rings when something mythical is on the hook"
 		}
 	}
 }
@@ -208,6 +208,7 @@ local Alerts = {
 		words = nil,
 		volume = 3,
 	},
+	ring = function() end, -- there is a sound to play once the menu is built
 }
 
 local DEFAULT_WORDS = "press g, event"
@@ -307,6 +308,8 @@ function Alerts.build(Tab, ctx)
 			end)
 		end
 	end
+
+	Alerts.ring = ring
 
 	local function looking()
 		if isrbxactive then
@@ -4595,6 +4598,67 @@ end
 return AnimationLogger
 end
 
+__modules["Features/AutoFarm/Bite"] = function()
+local Pages = require("Features/AutoFarm/Pages")
+
+-- The reel screen flashes in the colour of what's on the hook, before you land it.
+local GOLD = Color3.fromRGB(255, 180, 40) -- the game's colour for Mythical
+local CLOSE = 0.02
+local CLEAR = 0.99
+
+local Bite = {}
+
+local function flashFrame()
+	local root = Pages.folder()
+	local page = root and root:FindFirstChild("FishingReel")
+	local main = page and page:FindFirstChild("Main")
+
+	return main and main:FindFirstChild("RarityFlash")
+end
+
+local function gold(color)
+	return math.abs(color.R - GOLD.R) < CLOSE
+		and math.abs(color.G - GOLD.G) < CLOSE
+		and math.abs(color.B - GOLD.B) < CLOSE
+end
+
+-- Returns a function to call now and then, so it keeps up if the game rebuilds the screen.
+function Bite.watcher(trove, onMythical)
+	local watched, connection
+
+	local function drop()
+		if connection then
+			connection:Disconnect()
+			connection = nil
+		end
+	end
+	trove:Add(drop)
+
+	return function()
+		local found = flashFrame()
+		if found == watched then
+			return
+		end
+		drop()
+		watched = found
+		if not found then
+			return
+		end
+
+		local clear = found.BackgroundTransparency >= CLEAR
+		connection = found:GetPropertyChangedSignal("BackgroundTransparency"):Connect(function()
+			local was = clear
+			clear = found.BackgroundTransparency >= CLEAR
+			if was and not clear and gold(found.BackgroundColor3) then
+				onMythical()
+			end
+		end)
+	end
+end
+
+return Bite
+end
+
 __modules["Features/AutoFarm/Fish"] = function()
 local Services = require("Util/Services")
 local Signal = require("Packages/Signal")
@@ -5549,6 +5613,8 @@ local Gourd = require("Features/AutoFarm/Gourd")
 local Question = require("Features/AutoFarm/Question")
 local Train = require("Features/AutoFarm/Train")
 local Fish = require("Features/AutoFarm/Fish")
+local Bite = require("Features/AutoFarm/Bite")
+local Alerts = require("Features/Alerts")
 
 local LocalPlayer = Services.Players.LocalPlayer
 
@@ -5565,6 +5631,7 @@ local settings = {
 	playBar = false,
 	playGourd = false,
 	playFishing = false,
+	mythicalAlert = true,
 	stopHit = true
 }
 
@@ -5796,6 +5863,16 @@ local function buildFishing(Tab, ctx)
 	})
 	runToggle(ctx.trove, ctx.notify, keep, "Fishing", Fish)
 
+	Fishing:AddToggle({
+		Text = "Sound on a mythical bite",
+		Description = "Rings when the reel flashes gold: a mythical fish or a Fallen Warrior piece.",
+		Flag = "FarmFishMythical",
+		Default = settings.mythicalAlert,
+		Callback = function(value)
+			settings.mythicalAlert = value
+		end,
+	})
+
 	return Fishing:AddLabel({ Text = "Casts: 0" })
 end
 
@@ -5827,9 +5904,18 @@ function AutoFarm.build(Tab, ctx)
 	local fishLabel = buildFishing(Tab, ctx)
 	buildSafety(Tab)
 
+	local watchBite = Bite.watcher(ctx.trove, function()
+		if settings.mythicalAlert then
+			Alerts.ring()
+			ctx.notify("Mythical bite", "A mythical fish or a Fallen Warrior piece is on the hook.", STOP_TIME)
+		end
+	end)
+
 	runLoop(ctx.trove)
+	-- not part of the farm loop, which is busy for as long as a minigame lasts
 	ctx.trove:Spawn(function()
 		while true do
+			watchBite()
 			trainLabel:Set(trainText())
 			fishLabel:Set(fishText())
 			task.wait(0.5)
@@ -18033,7 +18119,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "03215fd"
+	Id = "29898eb"
 }
 end
 

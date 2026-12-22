@@ -20,6 +20,7 @@ local Alerts = {
 		words = nil,
 		volume = 3,
 	},
+	ring = function() end, -- there is a sound to play once the menu is built
 }
 
 local DEFAULT_WORDS = "press g, event"
@@ -119,6 +120,8 @@ function Alerts.build(Tab, ctx)
 			end)
 		end
 	end
+
+	Alerts.ring = ring
 
 	local function looking()
 		if isrbxactive then

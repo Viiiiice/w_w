@@ -6,6 +6,8 @@ local Gourd = require("Features/AutoFarm/Gourd")
 local Question = require("Features/AutoFarm/Question")
 local Train = require("Features/AutoFarm/Train")
 local Fish = require("Features/AutoFarm/Fish")
+local Bite = require("Features/AutoFarm/Bite")
+local Alerts = require("Features/Alerts")
 
 local LocalPlayer = Services.Players.LocalPlayer
 
@@ -22,6 +24,7 @@ local settings = {
 	playBar = false,
 	playGourd = false,
 	playFishing = false,
+	mythicalAlert = true,
 	stopHit = true
 }
 
@@ -253,6 +256,16 @@ local function buildFishing(Tab, ctx)
 	})
 	runToggle(ctx.trove, ctx.notify, keep, "Fishing", Fish)
 
+	Fishing:AddToggle({
+		Text = "Sound on a mythical bite",
+		Description = "Rings when the reel flashes gold: a mythical fish or a Fallen Warrior piece.",
+		Flag = "FarmFishMythical",
+		Default = settings.mythicalAlert,
+		Callback = function(value)
+			settings.mythicalAlert = value
+		end,
+	})
+
 	return Fishing:AddLabel({ Text = "Casts: 0" })
 end
 
@@ -284,9 +297,18 @@ function AutoFarm.build(Tab, ctx)
 	local fishLabel = buildFishing(Tab, ctx)
 	buildSafety(Tab)
 
+	local watchBite = Bite.watcher(ctx.trove, function()
+		if settings.mythicalAlert then
+			Alerts.ring()
+			ctx.notify("Mythical bite", "A mythical fish or a Fallen Warrior piece is on the hook.", STOP_TIME)
+		end
+	end)
+
 	runLoop(ctx.trove)
+	-- not part of the farm loop, which is busy for as long as a minigame lasts
 	ctx.trove:Spawn(function()
 		while true do
+			watchBite()
 			trainLabel:Set(trainText())
 			fishLabel:Set(fishText())
 			task.wait(0.5)
