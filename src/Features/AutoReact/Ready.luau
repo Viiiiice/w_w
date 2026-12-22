@@ -14,6 +14,15 @@ local BUSY = {
 	{ "PauseCharacter", "disabled" },
 }
 
+-- a dash is refused in these, but a parry still starts while you're stunned
+local NO_DASH = {
+	{ "Stun", "stun" },
+	{ "UsingSkill", "skill" },
+	{ "isDashing", "disabled" },
+	{ "Disabled", "disabled" },
+	{ "PauseCharacter", "disabled" },
+}
+
 local blockedAt = 0
 local readyAt = 0
 local swing
@@ -41,12 +50,26 @@ function Ready.swung(track)
 	swingAt = os.clock()
 end
 
--- what is stopping a parry, or nil when nothing is
-function Ready.busy(character, now)
-	for _, state in BUSY do
+local function stateIn(character, states)
+	for _, state in states do
 		if character:FindFirstChild(state[1]) then
 			return state[2]
 		end
+	end
+
+	return nil
+end
+
+-- what is stopping a dash, or nil when nothing is
+function Ready.noDash(character)
+	return stateIn(character, NO_DASH)
+end
+
+-- what is stopping a parry, or nil when nothing is
+function Ready.busy(character, now)
+	local state = stateIn(character, BUSY)
+	if state then
+		return state
 	end
 	if swing and swing.IsPlaying and now < swingAt + SWING_TIME then
 		return "swinging"

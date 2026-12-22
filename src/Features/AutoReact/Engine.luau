@@ -57,6 +57,7 @@ local Engine = {
 	},
 	Learned = Signal.new(),
 	Fixed = Signal.new(),
+	Switched = Signal.new(),
 	Missed = Signal.new(),
 	lastMiss = nil,
 }
@@ -438,8 +439,17 @@ end
 -- can't be made yet is tried again on the next frame
 local function fire(w, marker, position, now)
 	local attempt = w.attempt
+	local action = marker.action
 	local ok, reason = canFire(w, marker, position, now)
-	if ok and marker.action == "Parry" then
+	if ok and action == "Dash" then
+		reason = Ready.noDash(LocalPlayer.Character)
+		ok = not reason
+		-- blocking it costs less than taking it
+		if reason == "stun" then
+			action, ok = "Parry", true
+		end
+	end
+	if ok and action == "Parry" then
 		reason = Ready.busy(LocalPlayer.Character, now)
 		ok = not reason
 	end
@@ -454,11 +464,11 @@ local function fire(w, marker, position, now)
 		return true
 	end
 
-	local sent = Engine.send(marker.action)
+	local sent = Engine.send(action)
 	attempt.reason = nil
-	attempt.action = marker.action
-	attempt.pressedAt = lastFire[marker.action]
-	if sent and marker.action == "Parry" then
+	attempt.action = action
+	attempt.pressedAt = lastFire[action]
+	if sent and action == "Parry" then
 		Engine.hold(Engine.settings.holdTime)
 		Engine.expect(w)
 	end
@@ -616,6 +626,7 @@ function Engine.reactionFor(id)
 		realTime = not ownMarkers,
 		learned = ownMarkers and r.learned,
 		agree = ownMarkers and r.agree,
+		landed = ownMarkers and r.landed,
 		suggested = ownMarkers and r.suggested,
 		markers = ownMarkers and r.markers or fromGame.markers,
 		hits = ownHits and r.hits or fromGame.hits
@@ -855,6 +866,9 @@ local function onDamaged()
 	local moved
 	local learn = p.learn and Engine.settings.learn
 	local fix = p.fix and Engine.settings.fixMarkers
+	if p.pressedAt and p.action == "Dash" and canLearn then
+		Reactions.dashHit(p.id)
+	end
 	if (learn or fix) and canLearn and p.reason ~= "stunned" then
 		local r
 		local action = p.breaksParry and "Dash" or Engine.settings.learnAction
@@ -947,6 +961,10 @@ function Engine.judged(kind)
 		and position ~= nil
 		and ((attempt.learn and s.learn) or (attempt.fix and s.fixMarkers))
 	local waited = now - press.at
+	-- the parry would have been over by then, so it was for something else
+	if kind == "parried" and waited > math.max(press.early, Engine.ping() + PARRY_TIME) + PING_MARGIN then
+		return
+	end
 	record(attempt, kind, position, waited)
 
 	if kind == "parried" then
@@ -964,7 +982,16 @@ function Engine.judged(kind)
 		_, moved = Reactions.addBlock(attempt.id, position, press.marker, attempt.action, attempt.fix and s.fixMarkers)
 	end
 
-	if moved then
+	local through = kind == "blocked"
+		and learns
+		and attempt.action == "Parry"
+		and attempt.track.IsPlaying
+		and LocalPlayer.Character
+		and LocalPlayer.Character:FindFirstChild("Parry") ~= nil
+	if through and Reactions.wentThrough(attempt.id) then
+		Engine.lastMiss = attempt.id
+		Engine.Switched:Fire(attempt.id)
+	elseif moved then
 		moved.blocked = true
 		Engine.lastMiss = attempt.id
 		Engine.Fixed:Fire(attempt.id, moved)

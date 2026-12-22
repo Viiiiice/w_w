@@ -24,6 +24,8 @@ local MOVE_EARLIER = 0.02
 local MOVE_LATER = 0.08
 local STRAYS_TO_FORGET = 3
 local MAX_HISTORY = 8
+local PARRIES_TO_AGREE = 2
+local BLOCKS_TO_DASH = 2
 local OUTCOMES = { parried = "Parried", blocked = "Blocked", hit = "Hit" }
 local NOT_PRESSED = {
 	ignored = "set to Ignore",
@@ -102,6 +104,51 @@ local function trustParry(r)
 	end
 end
 
+-- When most saved parries agree on where an attack lands: that time and how many agree
+local function agreedParry(r)
+	local parries = {}
+	for _, e in ipairs(r.history or {}) do
+		if e.kind == "parried" and not e.old and e.t and e.t > 0 then
+			table.insert(parries, e.t)
+		end
+	end
+	local t, agree = estimate(parries)
+	if agree < PARRIES_TO_AGREE then
+		return nil
+	end
+
+	return t, parries
+end
+
+-- For when an attack's timing starts over: the results still show, but no longer count
+local function retire(history)
+	for _, e in ipairs(history or {}) do
+		e.old = true
+	end
+end
+
+-- One odd parry used to wipe out the ones that agreed, which left an attack at the wrong time
+local function repairLanded(r)
+	local spread = Config.AutoReact.SampleSpread
+	local t, parries = agreedParry(r)
+	if not t or not r.landed then
+		return
+	end
+
+	local marker = #r.markers == 1 and r.markers[1]
+	if r.learned and math.abs(r.landed - t) > spread then
+		r.samples = {}
+		for _, parry in ipairs(parries) do
+			if math.abs(parry - t) <= spread then
+				table.insert(r.samples, parry)
+			end
+		end
+	elseif not r.learned and marker and marker.from and math.abs(marker.t - r.landed) < 0.001 then
+		marker.t = t
+	end
+	r.landed = t
+end
+
 local function cleanHistory(list)
 	local kept = {}
 	for _, e in ipairs(type(list) == "table" and list or {}) do
@@ -114,6 +161,7 @@ local function cleanHistory(list)
 				near = tonumber(e.near),
 				ping = tonumber(e.ping),
 				why = NOT_PRESSED[e.why] and e.why or nil,
+				old = e.old == true or nil,
 			})
 		end
 	end
@@ -136,6 +184,7 @@ local function migrate(r)
 	r.strays = tonumber(r.strays)
 	r.reach = tonumber(r.reach)
 	r.farHit = tonumber(r.farHit)
+	r.through = tonumber(r.through)
 	for _, m in ipairs(r.markers) do
 		m.t = tonumber(m.t) or 0
 		if not table.find(Reactions.ACTIONS, m.action) then
@@ -144,6 +193,7 @@ local function migrate(r)
 		m.hold = nil
 	end
 	sortMarkers(r)
+	repairLanded(r)
 	trustParry(r)
 	if r.learned then
 		relearn(r)
@@ -423,11 +473,17 @@ function Reactions.confirm(id, hit)
 		return
 	end
 	local r = ensure(id)
+	r.through = nil
 	if #r.markers > 1 then
 		return
 	end
+	-- an odd one out was probably another attack's parry
+	local agreed = agreedParry(r)
+	if agreed and math.abs(hit - agreed) > Config.AutoReact.SampleSpread then
+		return
+	end
 
-	r.landed = hit
+	r.landed = agreed or hit
 	r.strays = nil
 	trustParry(r)
 	if #r.markers == 1 then
@@ -435,6 +491,36 @@ function Reactions.confirm(id, hit)
 	else
 		changed(id)
 	end
+end
+
+-- A learned attack that lands while your parry is up can't be parried, so it gets dashed. If
+-- that has been tried and didn't work, it stays on parry
+function Reactions.wentThrough(id)
+	local r = Reactions.get(id)
+	local marker = r and r.learned and r.markers[1]
+	if not marker or marker.action ~= "Parry" or r.dashFailed then
+		return nil
+	end
+
+	r.through = (r.through or 0) + 1
+	local switched = r.through >= BLOCKS_TO_DASH
+	if switched then
+		marker.action = "Dash"
+	end
+	changed(id)
+
+	return switched
+end
+
+function Reactions.dashHit(id)
+	local r = Reactions.get(id)
+	if not r or not r.learned or not r.through or #r.markers == 0 then
+		return
+	end
+
+	r.markers[1].action = "Parry"
+	r.through, r.dashFailed = nil, true
+	changed(id)
 end
 
 -- Damage from before a parried attack could have landed came from something else
@@ -457,6 +543,7 @@ function Reactions.noteStray(id)
 	r.strays = (r.strays or 0) + 1
 	if r.strays >= STRAYS_TO_FORGET then
 		r.landed, r.strays = nil, nil
+		retire(r.history)
 	end
 	changed(id)
 end
@@ -755,6 +842,7 @@ function Reactions.clearMarkers(id)
 		return
 	end
 
+	retire(r.history)
 	Reactions.data[id] = {
 		markers = {},
 		samples = {},
@@ -783,7 +871,15 @@ function Reactions.hitTime(r)
 end
 
 function Reactions.confirmed(r)
-	return not r.learned or (r.agree or 0) >= Reactions.hitsNeeded
+	if not r.learned or (r.agree or 0) >= Reactions.hitsNeeded then
+		return true
+	end
+	local marker = r.markers[1]
+
+	-- one parry there is proof enough
+	return marker ~= nil
+		and r.landed ~= nil
+		and math.abs(r.landed - marker.t) <= Config.AutoReact.SampleSpread
 end
 
 function Reactions.kind(r)
