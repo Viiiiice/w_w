@@ -1,4 +1,4 @@
--- w_w v2 build a9eea38, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 830c6da, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -22,6 +22,20 @@ end
 
 __modules["Changelog"] = function()
 return {
+	{
+		Version = "2.5.0",
+		Date = "2026-12-21",
+		Changes = {
+			"New Auto farm tab: auto train and auto fish",
+			"Auto train: plays the bar minigame, and Keep training starts, pays for and plays the next set at the station you stand next to",
+			"Auto train picks the difficulty and rounds you set, and never goes below the yen you want to keep",
+			"Auto fish: casts at the perfect spot, clicks the shakes, reels in and casts again",
+			"Markers fix themselves: when hits get through, the marker moves to when they really land, even one you set by hand. Undo it under Saved reactions",
+			"Motion guesses are corrected per weapon from real hits, so two hits from one weapon fix the guesses for all its swings",
+			"Attacks it already learned from matching hits keep working when their group isn't ticked in React to",
+			"Moves that go through parries are learned as a dash"
+		}
+	},
 	{
 		Version = "2.4.0",
 		Date = "2026-12-21",
@@ -191,6 +205,13 @@ return {
 		NpcFolder = "w_w/npcs",
 		Range = 500,
 		MaxOutlines = 20,
+	},
+
+	AutoFarm = {
+		Minigames = "HUD_Stay_IgnoreInset.Interactions.Minigames",
+		Questions = "HUD_Stay_Inset.Notifications.Questions",
+		MoneyMenu = "HUD_Stay_IgnoreInset.Menus.Skilltree",
+		Stations = "Thrown",
 	},
 
 	AutoReact = {
@@ -4401,6 +4422,1104 @@ end
 return AnimationLogger
 end
 
+__modules["Features/AutoFarm/Fish"] = function()
+local Services = require("Util/Services")
+local Signal = require("Packages/Signal")
+local Pages = require("Features/AutoFarm/Pages")
+local Press = require("Features/AutoFarm/Press")
+local Minigames = require("Features/AutoFarm/Minigames")
+
+local LocalPlayer = Services.Players.LocalPlayer
+
+local REST = 2.5
+local BITE = 25
+local REEL = 8
+local METER_WAIT = 3
+local CAST_TRIES = 3
+
+local Fish = {
+	enabled = false,
+	casts = 0,
+	Stopped = Signal.new()
+}
+
+local nextCast = 0
+local tries = 0
+
+function Fish.start()
+	nextCast, tries = 0, 0
+	Fish.casts = 0
+	Fish.enabled = true
+end
+
+function Fish.stop(reason)
+	if Fish.enabled then
+		Fish.enabled = false
+		Fish.Stopped:Fire(reason)
+	end
+end
+
+function Fish.shaken()
+	nextCast = os.clock() + REEL
+end
+
+function Fish.reeled()
+	nextCast = os.clock() + REST
+end
+
+local function holdRod()
+	local rod, held = Pages.rod()
+	if not rod then
+		return false
+	end
+	if held then
+		return true
+	end
+
+	local character = LocalPlayer.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if humanoid then
+		humanoid:EquipTool(rod)
+		task.wait(0.6)
+	end
+	rod, held = Pages.rod()
+
+	return rod ~= nil and held
+end
+
+local function wanted()
+	return Fish.enabled
+end
+
+local function cast()
+	if not holdRod() then
+		Fish.stop("Get a fishing rod first.")
+
+		return
+	end
+
+	tries += 1
+	if tries > CAST_TRIES then
+		Fish.stop("Casting didn't work. Face the water and check that you still have bait.")
+
+		return
+	end
+
+	local spot = Press.emptySpot()
+	if not spot then
+		Fish.stop("Something covers the whole screen, so it can't cast.")
+
+		return
+	end
+
+	Press.mouseDown(spot)
+	local untilTime = os.clock() + METER_WAIT
+	local meter
+	while not meter and os.clock() < untilTime and Fish.enabled do
+		task.wait()
+		meter = Pages.open("FishingCastMeter")
+	end
+
+	if not meter then
+		Press.mouseUp()
+		nextCast = os.clock() + REST
+
+		return
+	end
+
+	Minigames.playCast(meter, wanted)
+	tries = 0
+	Fish.casts += 1
+	nextCast = os.clock() + BITE
+end
+
+function Fish.step()
+	if Fish.enabled and os.clock() >= nextCast then
+		cast()
+	end
+end
+
+return Fish
+end
+
+__modules["Features/AutoFarm/Minigames"] = function()
+local Services = require("Util/Services")
+local Pages = require("Features/AutoFarm/Pages")
+local Press = require("Features/AutoFarm/Press")
+
+local RunService = Services.RunService
+
+local LOOK_AHEAD = 0.2
+local BAND = 0.02
+local STUCK_AFTER = 0.2
+local STUCK_MOVE = 0.004
+local TOP = 0.85
+local SHAKE_RETRY = 0.7
+
+local Minigames = {
+	catches = 0
+}
+
+function Minigames.brain()
+	local hold = false
+	local lastX, lastLine, lastAt
+	local lineSpeed = 0
+
+	return function(x, line, now)
+		local speed = 0
+		if lastAt and now > lastAt then
+			local dt = now - lastAt
+			speed = (x - lastX) / dt
+			lineSpeed = lineSpeed * 0.6 + (line - lastLine) / dt * 0.4
+		end
+		lastX, lastLine, lastAt = x, line, now
+
+		local gap = (line + lineSpeed * LOOK_AHEAD) - (x + speed * LOOK_AHEAD)
+		if gap > BAND then
+			hold = true
+		elseif gap < -BAND then
+			hold = false
+		end
+
+		return hold
+	end
+end
+
+function Minigames.playBar(page, wanted)
+	local bar, line = Pages.bar(page)
+	if not bar or not line then
+		return false
+	end
+
+	local think = Minigames.brain()
+	local holding = false
+	local heldAt, heldFrom = 0, 0
+	Press.guard(true)
+
+	while Pages.isOpen(page) and wanted() do
+		local now = os.clock()
+		local x = bar.Position.X.Scale
+		local hold = think(x, line.Position.X.Scale, now)
+		if hold and holding and now - heldAt > STUCK_AFTER then
+			if x - heldFrom < STUCK_MOVE and x < TOP then
+				hold = false
+			end
+			heldAt, heldFrom = now, x
+		end
+		if hold ~= holding then
+			holding = hold
+			heldAt, heldFrom = now, x
+			Press.hold(hold)
+		end
+
+		RunService.Heartbeat:Wait()
+	end
+
+	Press.hold(false)
+	Press.guard(false)
+
+	return not Pages.isOpen(page)
+end
+
+function Minigames.playCast(page, wanted)
+	local perfect, _, fill = Pages.bar(page)
+	if not perfect or not fill then
+		return false
+	end
+
+	local last = fill.Size.X.Scale
+	while Pages.isOpen(page) and wanted() do
+		local now = fill.Size.X.Scale
+		local step = math.max(now - last, 0)
+		last = now
+		if step > 0 and now + step / 2 >= perfect.Position.X.Scale then
+			break
+		end
+
+		RunService.Heartbeat:Wait()
+	end
+	Press.mouseUp()
+
+	return true
+end
+
+function Minigames.playShake(page, wanted)
+	local last, tappedAt, tries = nil, 0, 0
+	Press.guard(true)
+
+	while Pages.isOpen(page) and wanted() do
+		local circle = page:FindFirstChild("ShakeCircle", true)
+		if circle and (circle ~= last or os.clock() - tappedAt > SHAKE_RETRY) then
+			tries = circle == last and tries + 1 or 0
+			last = circle
+			task.wait(0.12 + math.random() * 0.12)
+			if circle:IsDescendantOf(page) then
+				if tries % 2 == 0 then
+					Press.tap()
+				else
+					Press.click(circle)
+				end
+			end
+			tappedAt = os.clock()
+		end
+
+		RunService.Heartbeat:Wait()
+	end
+
+	Press.guard(false)
+end
+
+return Minigames
+end
+
+__modules["Features/AutoFarm/Pages"] = function()
+local Services = require("Util/Services")
+local Config = require("Config")
+
+local LocalPlayer = Services.Players.LocalPlayer
+
+local Pages = {}
+
+local moneyLabel
+local folder
+
+local function walk(root, path)
+	for name in path:gmatch("[^%.]+") do
+		root = root and root:FindFirstChild(name)
+	end
+
+	return root
+end
+
+local function playerGui()
+	return LocalPlayer:FindFirstChildOfClass("PlayerGui")
+end
+
+function Pages.folder()
+	if not folder or not folder.Parent then
+		folder = walk(playerGui(), Config.AutoFarm.Minigames)
+	end
+
+	return folder
+end
+
+function Pages.isOpen(page)
+	return page ~= nil and page.Parent ~= nil and page.Visible
+end
+
+function Pages.open(name)
+	local root = Pages.folder()
+	local page = root and root:FindFirstChild(name)
+
+	return Pages.isOpen(page) and page or nil
+end
+
+function Pages.bar(page)
+	local holder = walk(page, "Main.MainBarHolder")
+	if not holder then
+		return nil
+	end
+
+	return holder:FindFirstChild("Bar"), holder:FindFirstChild("Marker"), holder:FindFirstChild("FillBar")
+end
+
+local function plain(text)
+	return (text:gsub("<[^>]+>", ""))
+end
+
+function Pages.question()
+	local root = walk(playerGui(), Config.AutoFarm.Questions)
+	for _, frame in root and root:GetChildren() or {} do
+		local buttons = walk(frame, "Main.Buttons")
+		local title = walk(frame, "Topbar.Title")
+		if buttons and title then
+			local question = {
+				frame = frame,
+				title = plain(title.Text),
+				buttons = {}
+			}
+			for _, button in buttons:GetChildren() do
+				if button:IsA("TextButton") then
+					question.buttons[button.Name] = {
+						gui = button,
+						crossed = button.Text:find("<s>", 1, true) ~= nil
+					}
+				end
+			end
+
+			local words = {}
+			local flow = walk(frame, "Main.DescriptionFlow")
+			for _, label in flow and flow:GetDescendants() or {} do
+				if label:IsA("TextLabel") then
+					table.insert(words, plain(label.Text))
+				end
+			end
+			question.text = (table.concat(words, " "):gsub("%s+", " "))
+
+			return question
+		end
+	end
+
+	return nil
+end
+
+function Pages.yen()
+	if not moneyLabel or not moneyLabel:IsDescendantOf(game) then
+		local menu = walk(playerGui(), Config.AutoFarm.MoneyMenu)
+		local money = menu and menu:FindFirstChild("Money", true)
+		moneyLabel = money and money:FindFirstChild("Content")
+	end
+
+	return moneyLabel and tonumber((moneyLabel.Text:gsub("[^%d]", ""))) or nil
+end
+
+local function root()
+	local character = LocalPlayer.Character
+
+	return character and character:FindFirstChild("HumanoidRootPart")
+end
+
+function Pages.station()
+	local stations = workspace:FindFirstChild(Config.AutoFarm.Stations)
+	local mine = root()
+	if not stations or not mine then
+		return nil
+	end
+
+	local best, bestDistance
+	for _, prompt in stations:GetDescendants() do
+		if prompt:IsA("ProximityPrompt") and prompt.ObjectText:lower():find("training", 1, true) then
+			local part = prompt.Parent
+			local distance = part and part:IsA("BasePart") and (part.Position - mine.Position).Magnitude
+			if distance and (not best or distance < bestDistance) then
+				best, bestDistance = prompt, distance
+			end
+		end
+	end
+
+	return best, bestDistance
+end
+
+function Pages.rod()
+	local character = LocalPlayer.Character
+	for _, holder in { character, LocalPlayer:FindFirstChildOfClass("Backpack") } do
+		for _, tool in holder:GetChildren() do
+			if tool:IsA("Tool") and tool.Name:find("Rod", 1, true) then
+				return tool, holder == character
+			end
+		end
+	end
+
+	return nil
+end
+
+return Pages
+end
+
+__modules["Features/AutoFarm/Press"] = function()
+local Services = require("Util/Services")
+
+local ContextActionService = Services.ContextActionService
+local CoreGui = Services.CoreGui
+local GuiService = Services.GuiService
+local UserInputService = Services.UserInputService
+local VirtualInputManager = Services.VirtualInputManager
+local LocalPlayer = Services.Players.LocalPlayer
+
+local HOLD_KEY = Enum.KeyCode.ButtonR2
+local TAP_KEY = Enum.KeyCode.ButtonA
+local GUARD_ACTION = "w_wFarmKeys"
+local GUARD_PRIORITY = Enum.ContextActionPriority.High.Value + 900
+local SPOTS = {
+	Vector2.new(0.5, 0.45),
+	Vector2.new(0.5, 0.3),
+	Vector2.new(0.3, 0.45),
+	Vector2.new(0.7, 0.45),
+	Vector2.new(0.2, 0.7),
+	Vector2.new(0.8, 0.7)
+}
+
+local Press = {
+	menu = nil
+}
+
+local guarded = false
+local holding = false
+local mouseAt = nil
+
+local function sendKey(down, code)
+	pcall(VirtualInputManager.SendKeyEvent, VirtualInputManager, down, code, false, game)
+end
+
+local function sendMouse(down, point)
+	pcall(VirtualInputManager.SendMouseButtonEvent, VirtualInputManager, point.X, point.Y, 0, down, game, 1)
+end
+
+local function sink()
+	return Enum.ContextActionResult.Sink
+end
+
+function Press.guard(value)
+	if value == guarded then
+		return
+	end
+
+	guarded = value
+	if value then
+		ContextActionService:BindActionAtPriority(GUARD_ACTION, sink, false, GUARD_PRIORITY, HOLD_KEY, TAP_KEY)
+	else
+		ContextActionService:UnbindAction(GUARD_ACTION)
+	end
+end
+
+function Press.hold(value)
+	if value ~= holding then
+		holding = value
+		sendKey(value, HOLD_KEY)
+	end
+end
+
+function Press.tap()
+	sendKey(true, TAP_KEY)
+	task.wait(0.04)
+	sendKey(false, TAP_KEY)
+end
+
+local function underMenu(at)
+	for _, frame in Press.menu and Press.menu:GetChildren() or {} do
+		if frame:IsA("GuiObject") and frame.Visible and frame.Name ~= "Overlay" then
+			local offset = at - frame.AbsolutePosition
+			if offset.X >= 0 and offset.Y >= 0 and offset.X <= frame.AbsoluteSize.X and offset.Y <= frame.AbsoluteSize.Y then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+local function blocked(point)
+	local inset = GuiService:GetGuiInset()
+	if underMenu(point - inset) then
+		return true
+	end
+
+	for _, root in { LocalPlayer:FindFirstChildOfClass("PlayerGui"), CoreGui } do
+		local ok, objects = pcall(root.GetGuiObjectsAtPosition, root, point.X - inset.X, point.Y - inset.Y)
+		for _, object in ok and objects or {} do
+			if object.Active or object:IsA("GuiButton") then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+function Press.emptySpot()
+	local camera = workspace.CurrentCamera
+	local mouse = UserInputService:GetMouseLocation()
+	if not camera then
+		return nil
+	end
+
+	local screen = camera.ViewportSize
+	local onScreen = mouse.X > 5 and mouse.Y > 60 and mouse.X < screen.X - 5 and mouse.Y < screen.Y - 5
+	if onScreen and not blocked(mouse) then
+		return mouse
+	end
+
+	for _, spot in SPOTS do
+		local point = Vector2.new(math.floor(screen.X * spot.X), math.floor(screen.Y * spot.Y))
+		if not blocked(point) then
+			return point
+		end
+	end
+
+	return nil
+end
+
+function Press.mouseDown(point)
+	mouseAt = point
+	sendMouse(true, point)
+end
+
+function Press.mouseUp()
+	sendMouse(false, mouseAt or UserInputService:GetMouseLocation())
+	mouseAt = nil
+end
+
+function Press.click(button)
+	local inset = GuiService:GetGuiInset()
+	local point = button.AbsolutePosition + button.AbsoluteSize / 2 + inset
+	point = Vector2.new(math.floor(point.X), math.floor(point.Y))
+
+	local menu = Press.menu
+	local shown = menu ~= nil and menu.Enabled
+	if shown then
+		menu.Enabled = false
+	end
+
+	sendMouse(true, point)
+	task.wait(0.06)
+	sendMouse(false, point)
+	task.wait(0.03)
+
+	if shown then
+		menu.Enabled = true
+	end
+end
+
+function Press.prompt(prompt)
+	prompt:InputHoldBegin()
+	task.wait(prompt.HoldDuration + 0.15)
+	prompt:InputHoldEnd()
+end
+
+function Press.release()
+	Press.hold(false)
+	Press.guard(false)
+	if mouseAt then
+		Press.mouseUp()
+	end
+end
+
+return Press
+end
+
+__modules["Features/AutoFarm/Question"] = function()
+local Question = {
+	BEST = "Best for me",
+	DIFFICULTIES = { "Best for me", "Easy", "Medium", "Hard", "Very Hard" },
+	ROUNDS = { "1x", "3x", "5x" }
+}
+
+local function number(text)
+	return tonumber((text:gsub(",", "")))
+end
+
+local function readDifficulties(text)
+	local list = {}
+	for name, price, efficiency in text:gmatch("([%a ]-)%s*%-%s*Price:[^%d]*([%d,]+)[^%a]*Efficiency:%s*(%d+)%%") do
+		table.insert(list, {
+			name = name:match("^%s*(.-)%s*$"),
+			price = number(price),
+			efficiency = tonumber(efficiency)
+		})
+	end
+
+	return list
+end
+
+local function readRounds(text)
+	local list = {}
+	for count, price in text:gmatch("(%d+)x%s*%-%s*Price:[^%d]*([%d,]+)") do
+		table.insert(list, {
+			name = count .. "x",
+			count = tonumber(count),
+			price = number(price)
+		})
+	end
+
+	return list
+end
+
+local function usable(question, option, budget)
+	local button = question.buttons[option.name]
+
+	return button ~= nil and not button.crossed and (not budget or option.price <= budget)
+end
+
+local function pickDifficulty(question, settings, budget)
+	local best
+	for _, option in readDifficulties(question.text) do
+		if settings.difficulty == Question.BEST then
+			if
+				usable(question, option, budget)
+				and (
+					not best
+					or option.efficiency > best.efficiency
+					or (option.efficiency == best.efficiency and option.price > best.price)
+				)
+			then
+				best = option
+			end
+		elseif option.name == settings.difficulty then
+			best = usable(question, option, budget) and option or nil
+		end
+	end
+
+	return best
+end
+
+local function pickRounds(question, settings, budget)
+	local wanted = tonumber(settings.rounds:match("%d+"))
+	local best
+	for _, option in readRounds(question.text) do
+		if option.count <= wanted and usable(question, option, budget) and (not best or option.count > best.count) then
+			best = option
+		end
+	end
+
+	return best
+end
+
+function Question.pick(question, settings, budget)
+	local title = question.title:upper()
+	if title == "TRAINING" then
+		local option = pickDifficulty(question, settings, budget)
+
+		return option, option == nil and "difficulty" or nil
+	elseif title == "ROUNDS" then
+		local option = pickRounds(question, settings, budget)
+
+		return option, option == nil and "rounds" or nil
+	end
+
+	return nil, nil
+end
+
+return Question
+end
+
+__modules["Features/AutoFarm/Train"] = function()
+local Signal = require("Packages/Signal")
+local Pages = require("Features/AutoFarm/Pages")
+local Press = require("Features/AutoFarm/Press")
+local Question = require("Features/AutoFarm/Question")
+
+local REST = 4
+local BUSY = 40
+local MENU_TRIES = 3
+local CLICK_TRIES = 3
+local CLICK_WAIT = 2
+
+local Train = {
+	enabled = false,
+	settings = {
+		difficulty = Question.BEST,
+		rounds = "1x",
+		keep = 0
+	},
+	rounds = 0,
+	spent = 0,
+	Stopped = Signal.new()
+}
+
+local activeAt = 0
+local busySince = nil
+local tries = 0
+
+local function comma(n)
+	local text = tostring(math.floor(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse()
+
+	return (text:gsub("^,", ""))
+end
+
+Train.comma = comma
+
+function Train.start()
+	activeAt, busySince, tries = 0, nil, 0
+	Train.rounds, Train.spent = 0, 0
+	Train.enabled = true
+end
+
+function Train.stop(reason)
+	if Train.enabled then
+		Train.enabled = false
+		Train.Stopped:Fire(reason)
+	end
+end
+
+function Train.touch()
+	activeAt, busySince = os.clock(), nil
+end
+
+local function sameQuestion(question)
+	local now = Pages.question()
+
+	return now ~= nil and now.frame == question.frame and now.title == question.title
+end
+
+local function click(question, name)
+	for _ = 1, CLICK_TRIES do
+		local button = question.buttons[name]
+		if not button or not button.gui.Parent then
+			return true
+		end
+
+		Press.click(button.gui)
+		local untilTime = os.clock() + CLICK_WAIT
+		while os.clock() < untilTime do
+			if not sameQuestion(question) then
+				return true
+			end
+			task.wait(0.05)
+		end
+	end
+
+	return false
+end
+
+local function answer()
+	task.wait(0.4 + math.random() * 0.3)
+	local question = Pages.question()
+	if not question or not Train.enabled then
+		return
+	end
+
+	local settings = Train.settings
+	local yen = Pages.yen()
+	if settings.keep > 0 and not yen then
+		Train.stop("It couldn't read your yen, so it can't tell when to stop.")
+
+		return
+	end
+
+	local option, missing = Question.pick(question, settings, yen and yen - settings.keep)
+	if missing then
+		click(question, "Dismiss")
+		if missing == "difficulty" and settings.difficulty ~= Question.BEST then
+			Train.stop(string.format("%s isn't available here, or costs more than you allow.", settings.difficulty))
+		else
+			Train.stop(string.format("Not enough yen for another set while keeping ¥%s.", comma(settings.keep)))
+		end
+
+		return
+	end
+	if not option then
+		return
+	end
+
+	if not click(question, option.name) then
+		Train.stop(string.format("It couldn't press the %s button.", option.name))
+
+		return
+	end
+
+	tries = 0
+	if option.count then
+		Train.spent += option.price
+	end
+	Train.touch()
+end
+
+local function begin()
+	local prompt, distance = Pages.station()
+	if not prompt or distance > prompt.MaxActivationDistance then
+		Train.stop("Stand next to a training station first.")
+
+		return
+	end
+
+	local now = os.clock()
+	if not prompt.Enabled then
+		busySince = busySince or now
+		if now - busySince > BUSY then
+			Train.stop("The station stayed in use.")
+		end
+
+		return
+	end
+
+	tries += 1
+	if tries > MENU_TRIES then
+		Train.stop("The station didn't open its menu.")
+
+		return
+	end
+
+	Press.prompt(prompt)
+	Train.touch()
+end
+
+function Train.step()
+	if not Train.enabled then
+		return
+	end
+
+	if Pages.question() then
+		answer()
+	elseif os.clock() - activeAt >= REST then
+		begin()
+	end
+end
+
+return Train
+end
+
+__modules["Features/AutoFarm"] = function()
+local Services = require("Util/Services")
+local Pages = require("Features/AutoFarm/Pages")
+local Press = require("Features/AutoFarm/Press")
+local Minigames = require("Features/AutoFarm/Minigames")
+local Question = require("Features/AutoFarm/Question")
+local Train = require("Features/AutoFarm/Train")
+local Fish = require("Features/AutoFarm/Fish")
+
+local LocalPlayer = Services.Players.LocalPlayer
+
+local TICK = 0.1
+local STOP_TIME = 8
+
+local AutoFarm = {
+	Title = "Auto farm",
+	Icon = "dumbbell",
+	IgnoreOptions = { "FarmTrain", "FarmFish" }
+}
+
+local settings = {
+	playBar = false,
+	playFishing = false,
+	stopHit = true
+}
+
+local lastHealth
+
+local function wantsBar()
+	return settings.playBar or Train.enabled
+end
+
+local function wantsFishing()
+	return settings.playFishing or Fish.enabled
+end
+
+local function stopAll(reason)
+	Train.stop(reason)
+	Fish.stop(reason)
+end
+
+local function checkHealth()
+	local character = LocalPlayer.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local health = humanoid and humanoid.Health or 0
+	local before = lastHealth or health
+	lastHealth = health
+
+	if not Train.enabled and not Fish.enabled then
+		return
+	end
+	if health <= 0 then
+		stopAll("You died.")
+	elseif settings.stopHit and health < before - 0.5 then
+		stopAll("You got hit.")
+	end
+end
+
+local function playOpenPages()
+	local page = wantsBar() and Pages.open("KeepBarOverLine")
+	if page then
+		if Minigames.playBar(page, wantsBar) and Train.enabled then
+			Train.rounds += 1
+		end
+		Train.touch()
+	end
+
+	if not wantsFishing() then
+		return
+	end
+
+	page = Pages.open("FishingCastMeter")
+	if page then
+		Minigames.playCast(page, wantsFishing)
+	end
+
+	page = Pages.open("FishingShake")
+	if page then
+		Minigames.playShake(page, wantsFishing)
+		Fish.shaken()
+	end
+
+	page = Pages.open("FishingReel")
+	if page then
+		if Minigames.playBar(page, wantsFishing) then
+			Minigames.catches += 1
+		end
+		Fish.reeled()
+	end
+end
+
+local function tick()
+	checkHealth()
+	playOpenPages()
+	Train.step()
+	Fish.step()
+end
+
+local function runLoop(trove)
+	trove:Spawn(function()
+		while true do
+			local ok, err = pcall(tick)
+			if not ok then
+				warn("[w_w] auto farm failed:", err)
+				Press.release()
+				task.wait(1)
+			end
+			task.wait(TICK)
+		end
+	end)
+
+	trove:Add(function()
+		Train.enabled = false
+		Fish.enabled = false
+		Press.release()
+	end)
+end
+
+local function runToggle(trove, notify, toggle, name, job)
+	trove:Connect(job.Stopped, function(reason)
+		toggle:Set(false, true)
+		if reason then
+			notify(name .. " stopped", reason, STOP_TIME)
+		end
+	end)
+end
+
+local function buildTraining(Tab, ctx)
+	local Training = Tab:AddGroupbox({ Name = "Training", Side = "Left" })
+
+	Training:AddToggle({
+		Text = "Play the bar minigame",
+		Description = "Keeps the bar over the line for you whenever the game shows it.",
+		Flag = "FarmBar",
+		Default = settings.playBar,
+		Callback = function(value)
+			settings.playBar = value
+		end,
+	})
+
+	local keep = Training:AddToggle({
+		Text = "Keep training",
+		Description = "Stand next to a station. It pays for a set, plays it and starts the next one.",
+		Flag = "FarmTrain",
+		Default = false,
+		Callback = function(value)
+			if value then
+				Train.start()
+			else
+				Train.stop()
+			end
+		end,
+	})
+	runToggle(ctx.trove, ctx.notify, keep, "Training", Train)
+
+	Training:AddDropdown({
+		Text = "Difficulty",
+		Description = "Best for me picks the one that gives you the most experience and that you can pay for.",
+		Flag = "FarmDifficulty",
+		Options = Question.DIFFICULTIES,
+		Default = Train.settings.difficulty,
+		Callback = function(value)
+			Train.settings.difficulty = value or Question.BEST
+		end,
+	})
+
+	Training:AddDropdown({
+		Text = "Rounds per set",
+		Description = "3x adds 10% experience and 5x adds 15%.",
+		Flag = "FarmRounds",
+		Options = Question.ROUNDS,
+		Default = Train.settings.rounds,
+		Callback = function(value)
+			Train.settings.rounds = value or "1x"
+		end,
+	})
+
+	Training:AddSlider({
+		Text = "Never go below",
+		Flag = "FarmKeepYen",
+		Suffix = " yen",
+		Default = Train.settings.keep,
+		Min = 0,
+		Max = 500000,
+		Step = 5000,
+		Callback = function(value)
+			Train.settings.keep = value
+		end,
+	})
+
+	return Training:AddLabel({ Text = "Rounds played: 0" })
+end
+
+local function buildFishing(Tab, ctx)
+	local Fishing = Tab:AddGroupbox({ Name = "Fishing", Side = "Right" })
+
+	Fishing:AddToggle({
+		Text = "Play the fishing minigames",
+		Description = "Lets go of your cast at the perfect spot, clicks the shakes and reels in.",
+		Flag = "FarmFishPlay",
+		Default = settings.playFishing,
+		Callback = function(value)
+			settings.playFishing = value
+		end,
+	})
+
+	local keep = Fishing:AddToggle({
+		Text = "Keep fishing",
+		Description = "Face the water with a rod and bait. It casts again after every catch.",
+		Flag = "FarmFish",
+		Default = false,
+		Callback = function(value)
+			if value then
+				Fish.start()
+			else
+				Fish.stop()
+			end
+		end,
+	})
+	runToggle(ctx.trove, ctx.notify, keep, "Fishing", Fish)
+
+	return Fishing:AddLabel({ Text = "Casts: 0" })
+end
+
+local function buildSafety(Tab)
+	local Safety = Tab:AddGroupbox({ Name = "Safety", Side = "Right" })
+
+	Safety:AddToggle({
+		Text = "Stop if I get hit",
+		Flag = "FarmStopHit",
+		Default = settings.stopHit,
+		Callback = function(value)
+			settings.stopHit = value
+		end,
+	})
+end
+
+local function trainText()
+	return string.format("Rounds played: %d, spent ¥%s", Train.rounds, Train.comma(Train.spent))
+end
+
+local function fishText()
+	return string.format("Casts: %d, reeled in: %d", Fish.casts, Minigames.catches)
+end
+
+function AutoFarm.build(Tab, ctx)
+	Press.menu = ctx.Sense and ctx.Sense.Gui or nil
+
+	local trainLabel = buildTraining(Tab, ctx)
+	local fishLabel = buildFishing(Tab, ctx)
+	buildSafety(Tab)
+
+	runLoop(ctx.trove)
+	ctx.trove:Spawn(function()
+		while true do
+			trainLabel:Set(trainText())
+			fishLabel:Set(fishText())
+			task.wait(0.5)
+		end
+	end)
+end
+
+function AutoFarm.status()
+	return {
+		"Auto train: " .. (Train.enabled and string.format("on, %d rounds", Train.rounds) or "off"),
+		"Auto fish: " .. (Fish.enabled and string.format("on, %d casts", Fish.casts) or "off")
+	}
+end
+
+return AutoFarm
+end
+
 __modules["Features/AutoReact/Engine"] = function()
 local Services = require("Util/Services")
 local Config = require("Config")
@@ -4423,6 +5542,7 @@ local Engine = {
 	settings = {
 		enabled = false,
 		learn = false,
+		fixMarkers = true,
 		useLearned = true,
 		useSuggested = true,
 		useGameMoves = true,
@@ -4451,6 +5571,7 @@ local Engine = {
 		keys = table.clone(Config.AutoReact.Keys),
 	},
 	Learned = Signal.new(),
+	Fixed = Signal.new(),
 	Missed = Signal.new(),
 	lastMiss = nil,
 }
@@ -4881,7 +6002,7 @@ local function whyNot(id, r, model, near)
 		return "far"
 	elseif wasHit(model, os.clock()) then
 		return "stunned"
-	elseif not Sources.allowed(id, s.sources) and not Reactions.byHand(id) then
+	elseif not Sources.allowed(id, s.sources) and not Reactions.byHand(id) and not Reactions.proven(id) then
 		return "group"
 	elseif not r or #r.markers == 0 then
 		return "none"
@@ -4947,6 +6068,7 @@ local function onPlayed(model, track, rawId)
 		start = now,
 		reason = reason,
 		learn = s.learn and near and not track.Looped and reason ~= "stunned" and reason ~= "group" and not ignored,
+		fix = s.enabled and s.fixMarkers and near and not track.Looped and r ~= nil and #r.markers > 0 and not ignored,
 		explain = s.enabled and s.explain and not track.Looped and (r ~= nil or Sources.isAttack(id)),
 		distance = distance,
 		range = limit,
@@ -4955,7 +6077,7 @@ local function onPlayed(model, track, rawId)
 		breaksParry = r and r.breaksParry,
 		markerAt = r and r.markers[1] and r.markers[1].t
 	}
-	if attempt.learn or attempt.explain then
+	if attempt.learn or attempt.fix or attempt.explain then
 		prune(now)
 		table.insert(pending, attempt)
 	end
@@ -5035,9 +6157,23 @@ local function onDamaged()
 
 	local p = best.pending
 	table.remove(pending, table.find(pending, p))
-	if p.learn and canLearn and p.reason ~= "stunned" and Engine.settings.learn then
-		local r = Reactions.addSample(p.id, best.position, Engine.settings.learnAction)
-		Engine.Learned:Fire(p.id, r)
+	local moved
+	local learn = p.learn and Engine.settings.learn
+	local fix = p.fix and Engine.settings.fixMarkers
+	if (learn or fix) and canLearn and p.reason ~= "stunned" then
+		local r
+		local action = p.breaksParry and "Dash" or Engine.settings.learnAction
+		r, moved = Reactions.addSample(p.id, best.position, action, fix)
+		if learn and not moved then
+			Engine.Learned:Fire(p.id, r)
+		end
+	end
+
+	if moved then
+		Engine.lastMiss = p.id
+		Engine.Fixed:Fire(p.id, moved)
+
+		return
 	end
 
 	if p.explain and Engine.settings.enabled and Engine.settings.explain then
@@ -5063,7 +6199,7 @@ local function watchCharacter(charTrove, character)
 	local last = humanoid.Health
 	charTrove:Connect(humanoid.HealthChanged, function(health)
 		local s = Engine.settings
-		if health < last - 0.01 and (s.learn or (s.enabled and s.explain)) then
+		if health < last - 0.01 and (s.learn or (s.enabled and (s.explain or s.fixMarkers))) then
 			onDamaged()
 		end
 		last = health
@@ -6117,6 +7253,9 @@ end
 
 Reactions.cleanId = cleanId
 
+local MOVE_EARLIER = 0.02
+local MOVE_LATER = 0.08
+
 local function sortMarkers(r)
 	table.sort(r.markers, function(a, b)
 		return a.t < b.t
@@ -6142,6 +7281,8 @@ local function estimate(samples)
 
 	return bestT, bestCount
 end
+
+Reactions.estimate = estimate
 
 local function relearn(r)
 	local t, agree = estimate(r.samples)
@@ -6187,6 +7328,9 @@ local function migrate(r)
 	end
 	if #r.markers == 0 then
 		r.suggested = nil
+	end
+	if r.suggested then
+		r.guess = tonumber(r.guess) or r.markers[1].t
 	end
 	return r
 end
@@ -6293,6 +7437,10 @@ function Reactions.updateMarker(id, index, fields)
 		marker[k] = v
 	end
 	marker.t = math.max(0, marker.t)
+	if fields.t then
+		marker.from = nil
+		marker.keep = nil
+	end
 	r.learned = false
 	r.agree = nil
 	r.suggested = nil
@@ -6311,7 +7459,49 @@ function Reactions.removeMarker(id, index)
 	end
 end
 
-function Reactions.addSample(id, hit, defaultAction)
+local function nearestMarker(r, t)
+	local best
+	for _, marker in ipairs(r.markers) do
+		if not best or math.abs(marker.t - t) < math.abs(best.t - t) then
+			best = marker
+		end
+	end
+
+	return best
+end
+
+local function correct(r, hit)
+	local marker = nearestMarker(r, hit)
+	if not marker or marker.keep then
+		return nil
+	end
+
+	local own = {}
+	for _, sample in ipairs(r.samples) do
+		if nearestMarker(r, sample) == marker then
+			table.insert(own, sample)
+		end
+	end
+
+	local t, agree = estimate(own)
+	local from = marker.t
+	if not t or agree < Reactions.hitsNeeded or (t >= from - MOVE_EARLIER and t <= from + MOVE_LATER) then
+		return nil
+	end
+
+	marker.from = marker.from or from
+	marker.t = t
+	sortMarkers(r)
+
+	return {
+		action = marker.action,
+		from = from,
+		to = t,
+		hits = agree
+	}
+end
+
+function Reactions.addSample(id, hit, defaultAction, fix)
 	id = cleanId(id)
 	if not id then
 		return
@@ -6319,6 +7509,7 @@ function Reactions.addSample(id, hit, defaultAction)
 	if Reactions.isIgnored(id) then
 		return nil
 	end
+	local moved
 	local r = ensure(id)
 	local samples = r.samples
 	table.insert(samples, hit)
@@ -6329,9 +7520,17 @@ function Reactions.addSample(id, hit, defaultAction)
 	if r.suggested then
 		local _, agree = estimate(samples)
 		if agree >= Reactions.hitsNeeded then
+			local from = r.markers[1].t
 			r.suggested = nil
 			r.learned = true
 			relearn(r)
+			moved = {
+				action = r.markers[1].action,
+				from = from,
+				to = r.markers[1].t,
+				hits = agree,
+				guess = true
+			}
 		end
 	elseif r.learned or #r.markers == 0 then
 		if #r.markers == 0 then
@@ -6339,9 +7538,42 @@ function Reactions.addSample(id, hit, defaultAction)
 		end
 		r.learned = true
 		relearn(r)
+	elseif fix then
+		moved = correct(r, hit)
 	end
 	changed(id)
-	return r
+
+	return r, moved
+end
+
+function Reactions.isMoved(r)
+	for _, marker in ipairs(r and r.markers or {}) do
+		if marker.from then
+			return true
+		end
+	end
+
+	return false
+end
+
+function Reactions.undoMoves(id)
+	id = cleanId(id)
+	local r = id and Reactions.data[id]
+	if not Reactions.isMoved(r) then
+		return false
+	end
+
+	for _, marker in ipairs(r.markers) do
+		if marker.from then
+			marker.t = marker.from
+			marker.from = nil
+			marker.keep = true
+		end
+	end
+	sortMarkers(r)
+	changed(id)
+
+	return true
 end
 
 function Reactions.suggestMany(guesses)
@@ -6351,6 +7583,7 @@ function Reactions.suggestMany(guesses)
 		local r = id and ensure(id)
 		if r and not r.ignored and #r.markers == 0 then
 			r.markers = { { t = math.max(0, guess.t), action = guess.action } }
+			r.guess = guess.t
 			r.swing = guess.swing
 			r.suggested = true
 			r.learned = false
@@ -6363,6 +7596,32 @@ function Reactions.suggestMany(guesses)
 	end
 
 	return added
+end
+
+function Reactions.setGuess(id, t)
+	local r = Reactions.get(id)
+	if r then
+		r.guess = t
+		Reactions.save()
+	end
+end
+
+function Reactions.shiftGuesses(shiftFor)
+	local shifted = 0
+	for id, r in pairs(Reactions.data) do
+		if r.suggested and r.guess then
+			local t = math.max(0, r.guess + shiftFor(id))
+			if math.abs(r.markers[1].t - t) > 0.001 then
+				r.markers[1].t = t
+				shifted += 1
+			end
+		end
+	end
+	if shifted > 0 then
+		changed(nil)
+	end
+
+	return shifted
 end
 
 function Reactions.suggestedCount()
@@ -6382,6 +7641,7 @@ function Reactions.clearSuggested()
 		if r.suggested then
 			removed += 1
 			r.suggested = nil
+			r.guess = nil
 			r.swing = nil
 			r.markers = {}
 			if #r.samples == 0 and not (r.hits and #r.hits > 0) and not r.ignored then
@@ -6537,6 +7797,12 @@ function Reactions.byHand(id)
 	return r ~= nil and #r.markers > 0 and Reactions.kind(r) == "Set by hand"
 end
 
+function Reactions.proven(id)
+	local r = Reactions.get(id)
+
+	return r ~= nil and r.learned == true and (r.agree or 0) >= math.max(2, Reactions.hitsNeeded)
+end
+
 function Reactions.savedCount()
 	local n = 0
 	for _, r in pairs(Reactions.data) do
@@ -6549,7 +7815,9 @@ function Reactions.savedCount()
 end
 
 function Reactions.describeMarker(m)
-	return string.format("%s %.2fs", m.action, m.t)
+	local text = string.format("%s %.2fs", m.action, m.t)
+
+	return m.from and string.format("%s (was %.2fs)", text, m.from) or text
 end
 
 function Reactions.describe(id)
@@ -6593,6 +7861,7 @@ local PreviewWindow = require("Features/AnimationLogger/PreviewWindow")
 local Engine = require("Features/AutoReact/Engine")
 local Motion = require("Features/AutoReact/Motion")
 local Reactions = require("Features/AutoReact/Reactions")
+local WeaponTiming = require("Features/AutoReact/WeaponTiming")
 
 local MAX_LINE = 38
 
@@ -6621,6 +7890,16 @@ local function buildLearn(Tab, state)
 		Default = false,
 		Callback = function(value)
 			settings.learn = value
+		end,
+	})
+
+	Learn:AddToggle({
+		Text = "Fix markers when a hit gets through",
+		Description = "Moves the marker to when the hits really land, even one you set by hand. You can undo it under Saved reactions.",
+		Flag = "ReactFixMarkers",
+		Default = settings.fixMarkers,
+		Callback = function(value)
+			settings.fixMarkers = value
 		end,
 	})
 
@@ -6673,6 +7952,7 @@ local function buildGuess(Tab, notify)
 	local Guess = Tab:AddGroupbox({ Name = "Guess from motion", Side = "Left" })
 
 	local count = Guess:AddLabel({ Text = "0 motion guesses saved" })
+	local weapons = Guess:AddLabel({ Text = "Weapons timed from real hits: 0" })
 	Guess:AddLabel({
 		Text = "Reads the swing of every combat swing and logged attack that has no markers yet.",
 		Wrap = true
@@ -6712,7 +7992,7 @@ local function buildGuess(Tab, notify)
 		notify("Motion guesses", string.format("Removed %d", Reactions.clearSuggested()))
 	end)
 
-	return count
+	return count, weapons
 end
 
 function ReactionsTab.build(Tab, ctx)
@@ -6728,7 +8008,7 @@ function ReactionsTab.build(Tab, ctx)
 	}
 
 	buildLearn(Tab, state)
-	local guessCount = buildGuess(Tab, notify)
+	local guessCount, weaponCount = buildGuess(Tab, notify)
 
 	local Saved = Tab:AddGroupbox({ Name = "Saved reactions", Side = "Right" })
 	local summary = Saved:AddLabel({ Text = "0 saved for this game" })
@@ -6873,6 +8153,17 @@ function ReactionsTab.build(Tab, ctx)
 		end),
 	})
 
+	Saved:AddButton({
+		Text = "Undo marker fix",
+		Callback = withSelected(function(id)
+			if Reactions.undoMoves(id) then
+				notify("Marker put back", Reactions.describe(id) .. ". It won't move by itself again.")
+			else
+				notify("Nothing to undo", "This marker hasn't been moved.")
+			end
+		end),
+	})
+
 	local function unselect()
 		state.selectedId = nil
 		state.dirty = true
@@ -6919,6 +8210,7 @@ function ReactionsTab.build(Tab, ctx)
 	local function refresh()
 		summary:Set(string.format("%d saved for this game", Reactions.savedCount()))
 		guessCount:Set(string.format("%d motion guesses saved", Reactions.suggestedCount()))
+		weaponCount:Set(string.format("Weapons timed from real hits: %d", WeaponTiming.count))
 		for i, line in ipairs(detailLines()) do
 			details[i]:Set(line)
 		end
@@ -6984,11 +8276,13 @@ local NPC_MOVEMENT = {
 
 local Sources = {
 	GROUPS = { SWINGS, COMPONENTS, NPCS, SKILLS, REST },
+	SWINGS = SWINGS,
 	attacks = {},
 	ready = false
 }
 
 local groups = {}
+local families = {}
 local parries = {}
 
 local function isNpcAttack(name)
@@ -7010,6 +8304,7 @@ local function put(anim, group, isParry)
 	for _, id in ids do
 		if not groups[id] or RANK[group] > RANK[groups[id]] then
 			groups[id] = group
+			families[id] = (group == SWINGS or group == NPCS) and anim.Parent.Name or nil
 		end
 		if isParry then
 			parries[id] = true
@@ -7080,6 +8375,10 @@ function Sources.groupOf(id)
 	return Sources.ready and (groups[id] or REST) or nil
 end
 
+function Sources.familyOf(id)
+	return families[id], groups[id]
+end
+
 function Sources.isAttack(id)
 	return Sources.groupOf(id) ~= REST
 end
@@ -7097,6 +8396,116 @@ end
 return Sources
 end
 
+__modules["Features/AutoReact/WeaponTiming"] = function()
+local Reactions = require("Features/AutoReact/Reactions")
+local Sources = require("Features/AutoReact/Sources")
+local Motion = require("Features/AutoReact/Motion")
+local Names = require("Features/AnimationLogger/Names")
+
+local MAX_SHIFT = 0.3
+local WEAPONS_NEEDED = 3
+local SETTLE = 1
+
+local WeaponTiming = {
+	count = 0
+}
+
+local shifts = {}
+local overall = 0
+local failed = {}
+
+local function key(id)
+	local family, group = Sources.familyOf(id)
+
+	return family and (group .. "/" .. family), group
+end
+
+local function median(values)
+	table.sort(values)
+
+	return values[math.ceil(#values / 2)]
+end
+
+local function guessMissing()
+	local joints
+	for id, r in table.clone(Reactions.data) do
+		if not r.guess and #r.samples > 0 and not failed[id] and Sources.familyOf(id) then
+			joints = joints or Motion.joints()
+			local guess = Motion.guess(id, Names.get(id), joints, true)
+			if guess then
+				Reactions.setGuess(id, guess.t)
+			else
+				failed[id] = true
+			end
+			task.wait()
+		end
+	end
+end
+
+local function measure()
+	local errors, swings = {}, {}
+	for id, r in Reactions.data do
+		local name = key(id)
+		if name and r.guess and not r.ignored then
+			errors[name] = errors[name] or {}
+			for _, sample in r.samples do
+				table.insert(errors[name], sample - r.guess)
+			end
+		end
+	end
+
+	table.clear(shifts)
+	WeaponTiming.count = 0
+	for name, list in errors do
+		local shift, agree = Reactions.estimate(list)
+		if shift and agree >= Reactions.hitsNeeded then
+			shifts[name] = math.clamp(shift, -MAX_SHIFT, MAX_SHIFT)
+			WeaponTiming.count += 1
+			if name:sub(1, #Sources.SWINGS) == Sources.SWINGS then
+				table.insert(swings, shifts[name])
+			end
+		end
+	end
+
+	overall = #swings >= WEAPONS_NEEDED and median(swings) or 0
+end
+
+function WeaponTiming.shiftFor(id)
+	local name, group = key(id)
+
+	return name and (shifts[name] or (group == Sources.SWINGS and overall)) or 0
+end
+
+function WeaponTiming.refresh()
+	guessMissing()
+	measure()
+
+	return Reactions.shiftGuesses(WeaponTiming.shiftFor)
+end
+
+function WeaponTiming.start(trove)
+	local dirty = true
+	trove:Connect(Reactions.Changed, function()
+		dirty = true
+	end)
+
+	trove:Spawn(function()
+		while true do
+			if dirty and Sources.ready then
+				dirty = false
+				local ok, err = pcall(WeaponTiming.refresh)
+				if not ok then
+					warn("[w_w] weapon timing failed:", err)
+				end
+			end
+			task.wait(SETTLE)
+		end
+	end)
+end
+
+return WeaponTiming
+end
+
 __modules["Features/AutoReact"] = function()
 local Shorten = require("Util/Shorten")
 local Reactions = require("Features/AutoReact/Reactions")
@@ -7104,6 +8513,7 @@ local Engine = require("Features/AutoReact/Engine")
 local HitboxView = require("Features/AutoReact/HitboxView")
 local GameMoves = require("Features/AutoReact/GameMoves")
 local Sources = require("Features/AutoReact/Sources")
+local WeaponTiming = require("Features/AutoReact/WeaponTiming")
 local Logger = require("Features/AnimationLogger/Logger")
 local Names = require("Features/AnimationLogger/Names")
 
@@ -7162,7 +8572,7 @@ local function buildMain(Tab, settings)
 
 	Main:AddDropdown({
 		Text = "React to",
-		Description = "Markers you set by hand always work.",
+		Description = "Your own markers and proven ones always work.",
 		Flag = "ReactSources",
 		Options = Sources.GROUPS,
 		Multi = true,
@@ -7567,6 +8977,21 @@ local function watchMisses(ctx)
 		last = now
 		ctx.notify("Hit by " .. nameOf(id), reason, MISS_TIME)
 	end)
+
+	ctx.trove:Connect(Engine.Fixed, function(id, moved)
+		ctx.notify(
+			"Fixed " .. nameOf(id),
+			string.format(
+				"%s moved from %.2fs to %.2fs, where %d hits really landed.%s",
+				moved.action,
+				moved.from,
+				moved.to,
+				moved.hits,
+				moved.guess and "" or " You can undo it in Reactions."
+			),
+			MISS_TIME
+		)
+	end)
 end
 
 function AutoReact.build(Tab, ctx)
@@ -7582,6 +9007,7 @@ function AutoReact.build(Tab, ctx)
 	watchMisses(ctx)
 
 	Engine.start(ctx.trove)
+	WeaponTiming.start(ctx.trove)
 end
 
 function AutoReact.status()
@@ -7603,6 +9029,7 @@ return {
 	require("Features/AutoReact"),
 	require("Features/AutoReact/ReactionsTab"),
 	require("Features/AnimationLogger"),
+	require("Features/AutoFarm"),
 	require("Features/Visuals"),
 }
 end
@@ -10802,6 +12229,14 @@ Icons.Shapes = {
 		{"cut", {"rect", 22, 15, 2, 2}},
 		{"cut", {"rect", 22, 19, 2, 2}},
 		{"poly", {11.5, 9.8, 18, 14, 11.5, 18.2}},
+	},
+
+	dumbbell = {
+		{"rect", 2, 9.333, 2.667, 9.333},
+		{"rect", 5.333, 6.667, 4, 14.667},
+		{"rect", 9.333, 12.667, 9.333, 2.667},
+		{"rect", 18.667, 6.667, 4, 14.667},
+		{"rect", 23.333, 9.333, 2.667, 9.333},
 	},
 
 	search = {
@@ -14627,7 +16062,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "a9eea38"
+	Id = "830c6da"
 }
 end
 

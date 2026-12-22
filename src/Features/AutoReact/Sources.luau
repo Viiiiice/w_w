@@ -28,11 +28,13 @@ local NPC_MOVEMENT = {
 
 local Sources = {
 	GROUPS = { SWINGS, COMPONENTS, NPCS, SKILLS, REST },
+	SWINGS = SWINGS,
 	attacks = {},
 	ready = false
 }
 
 local groups = {}
+local families = {}
 local parries = {}
 
 local function isNpcAttack(name)
@@ -54,6 +56,7 @@ local function put(anim, group, isParry)
 	for _, id in ids do
 		if not groups[id] or RANK[group] > RANK[groups[id]] then
 			groups[id] = group
+			families[id] = (group == SWINGS or group == NPCS) and anim.Parent.Name or nil
 		end
 		if isParry then
 			parries[id] = true
@@ -122,6 +125,10 @@ end
 
 function Sources.groupOf(id)
 	return Sources.ready and (groups[id] or REST) or nil
+end
+
+function Sources.familyOf(id)
+	return families[id], groups[id]
 end
 
 function Sources.isAttack(id)

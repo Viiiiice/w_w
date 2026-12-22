@@ -1,5 +1,19 @@
 return {
 	{
+		Version = "2.5.0",
+		Date = "2026-12-21",
+		Changes = {
+			"New Auto farm tab: auto train and auto fish",
+			"Auto train: plays the bar minigame, and Keep training starts, pays for and plays the next set at the station you stand next to",
+			"Auto train picks the difficulty and rounds you set, and never goes below the yen you want to keep",
+			"Auto fish: casts at the perfect spot, clicks the shakes, reels in and casts again",
+			"Markers fix themselves: when hits get through, the marker moves to when they really land, even one you set by hand. Undo it under Saved reactions",
+			"Motion guesses are corrected per weapon from real hits, so two hits from one weapon fix the guesses for all its swings",
+			"Attacks it already learned from matching hits keep working when their group isn't ticked in React to",
+			"Moves that go through parries are learned as a dash"
+		}
+	},
+	{
 		Version = "2.4.0",
 		Date = "2026-12-21",
 		Changes = {

@@ -7,6 +7,7 @@ local PreviewWindow = require("Features/AnimationLogger/PreviewWindow")
 local Engine = require("Features/AutoReact/Engine")
 local Motion = require("Features/AutoReact/Motion")
 local Reactions = require("Features/AutoReact/Reactions")
+local WeaponTiming = require("Features/AutoReact/WeaponTiming")
 
 local MAX_LINE = 38
 
@@ -35,6 +36,16 @@ local function buildLearn(Tab, state)
 		Default = false,
 		Callback = function(value)
 			settings.learn = value
+		end,
+	})
+
+	Learn:AddToggle({
+		Text = "Fix markers when a hit gets through",
+		Description = "Moves the marker to when the hits really land, even one you set by hand. You can undo it under Saved reactions.",
+		Flag = "ReactFixMarkers",
+		Default = settings.fixMarkers,
+		Callback = function(value)
+			settings.fixMarkers = value
 		end,
 	})
 
@@ -87,6 +98,7 @@ local function buildGuess(Tab, notify)
 	local Guess = Tab:AddGroupbox({ Name = "Guess from motion", Side = "Left" })
 
 	local count = Guess:AddLabel({ Text = "0 motion guesses saved" })
+	local weapons = Guess:AddLabel({ Text = "Weapons timed from real hits: 0" })
 	Guess:AddLabel({
 		Text = "Reads the swing of every combat swing and logged attack that has no markers yet.",
 		Wrap = true
@@ -126,7 +138,7 @@ local function buildGuess(Tab, notify)
 		notify("Motion guesses", string.format("Removed %d", Reactions.clearSuggested()))
 	end)
 
-	return count
+	return count, weapons
 end
 
 function ReactionsTab.build(Tab, ctx)
@@ -142,7 +154,7 @@ function ReactionsTab.build(Tab, ctx)
 	}
 
 	buildLearn(Tab, state)
-	local guessCount = buildGuess(Tab, notify)
+	local guessCount, weaponCount = buildGuess(Tab, notify)
 
 	local Saved = Tab:AddGroupbox({ Name = "Saved reactions", Side = "Right" })
 	local summary = Saved:AddLabel({ Text = "0 saved for this game" })
@@ -287,6 +299,17 @@ function ReactionsTab.build(Tab, ctx)
 		end),
 	})
 
+	Saved:AddButton({
+		Text = "Undo marker fix",
+		Callback = withSelected(function(id)
+			if Reactions.undoMoves(id) then
+				notify("Marker put back", Reactions.describe(id) .. ". It won't move by itself again.")
+			else
+				notify("Nothing to undo", "This marker hasn't been moved.")
+			end
+		end),
+	})
+
 	local function unselect()
 		state.selectedId = nil
 		state.dirty = true
@@ -333,6 +356,7 @@ function ReactionsTab.build(Tab, ctx)
 	local function refresh()
 		summary:Set(string.format("%d saved for this game", Reactions.savedCount()))
 		guessCount:Set(string.format("%d motion guesses saved", Reactions.suggestedCount()))
+		weaponCount:Set(string.format("Weapons timed from real hits: %d", WeaponTiming.count))
 		for i, line in ipairs(detailLines()) do
 			details[i]:Set(line)
 		end
