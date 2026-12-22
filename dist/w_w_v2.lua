@@ -1,4 +1,4 @@
--- w_w v2 build 0c07f88, bundled by build.py. Edit src/ instead.
+-- w_w v2 build a00c35b, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,7 +23,7 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.9.0",
+		Version = "2.8.2",
 		Date = "2026-12-21",
 		Changes = {
 			"Auto react reads whether the game parried or only blocked. A block from pressing too early moves the marker later",
@@ -17206,7 +17206,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "0c07f88"
+	Id = "a00c35b"
 }
 end
 

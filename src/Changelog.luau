@@ -1,6 +1,6 @@
 return {
 	{
-		Version = "2.9.0",
+		Version = "2.8.2",
 		Date = "2026-12-21",
 		Changes = {
 			"Auto react reads whether the game parried or only blocked. A block from pressing too early moves the marker later",
