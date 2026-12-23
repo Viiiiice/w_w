@@ -158,5 +158,6 @@ return {
 	Alerts = {
 		Schedule = "ReplicatedStorage.Info.Events",
 		State = "ReplicatedStorage.State",
+		Characters = "Workspace.Live",
 	},
 }

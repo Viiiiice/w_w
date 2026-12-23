@@ -186,7 +186,7 @@ function Alerts.build(Tab, ctx)
 
 	Box:AddToggle({
 		Text = "Show events in the watermark",
-		Description = "Lights up when an event can be joined or is running here. Counts down to the next one otherwise.",
+		Description = "Lights up when an event can be joined or a world event boss is in your server. Counts down to the next event otherwise.",
 		Flag = "AlertWatermark",
 		Default = settings.watermark,
 		Callback = function(value)

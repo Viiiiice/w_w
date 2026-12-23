@@ -1,4 +1,4 @@
--- w_w v2 build ca2f8d8, bundled by build.py. Edit src/ instead.
+-- w_w v2 build a6bbcfe, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,10 +23,11 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.8.17",
+		Version = "2.8.18",
 		Date = "2026-12-23",
 		Changes = {
-			"The watermark lights up when an event or gauntlet can be joined, and counts down to the next one",
+			"The watermark lights up when an event can be joined or a world event boss is in your server",
+			"It counts down to the next event or gauntlet the rest of the time",
 			"The event sound now rings off the game's own event flag, not just words on screen"
 		}
 	}
@@ -194,6 +195,7 @@ return {
 	Alerts = {
 		Schedule = "ReplicatedStorage.Info.Events",
 		State = "ReplicatedStorage.State",
+		Characters = "Workspace.Live",
 	},
 }
 end
@@ -206,8 +208,9 @@ local Services = require("Util/Services")
 local Workspace = Services.Workspace
 local LocalPlayer = Services.Players.LocalPlayer
 
--- Which event is on, from the same flags the game's own menus read. Signup is shared by every
--- public server and lasts two minutes, then the event itself runs on a server of its own
+-- Which event is on, from the same flags the game's own menus read. There are two kinds:
+-- scheduled ones, with a two minute signup shared by every public server and a server of their own,
+-- and world events, bosses that turn up at random in this one
 local Events = {}
 
 local MODES = {
@@ -215,6 +218,15 @@ local MODES = {
 	{ "ActiveBladeBall", "Temari Ball" },
 	{ "ActiveCTF", "Secure" },
 	{ "ActivePayload", "Convoy" },
+}
+
+-- part of the boss's name, and what the game's guide calls its event
+local BOSSES = {
+	{ "Enmu", "Dream Realm" },
+	{ "Lone Warrior", "Lone Warrior" },
+	{ "Swamp", "Swamp Demon portal" },
+	{ "Kyogai", "Kyogai's house" },
+	{ "Drum", "Kyogai's house" },
 }
 
 local schedule
@@ -232,7 +244,7 @@ local function named(mode)
 	return plain ~= "" and plain .. " event" or "Event"
 end
 
--- the event this server is running, or nil
+-- the scheduled event this server is running, or nil
 function Events.running()
 	for _, mode in MODES do
 		if Workspace:GetAttribute(mode[1]) then
@@ -247,7 +259,27 @@ function Events.running()
 		return named(display and display:GetAttribute("DisplayName"))
 	end
 
-	return Workspace:GetAttribute("HasWorldEvent") and "World event" or nil
+	return nil
+end
+
+-- the world event in this server, or nil. Its boss can be too far away to be loaded, and then it
+-- has no name
+function Events.world()
+	if not Workspace:GetAttribute("HasWorldEvent") then
+		return nil
+	end
+
+	local characters = Path.find(Config.Alerts.Characters)
+	for _, character in characters and characters:GetChildren() or {} do
+		local name = character:GetAttribute("IsNPC") and character:GetAttribute("NPCName")
+		for _, boss in name and BOSSES or {} do
+			if tostring(name):find(boss[1], 1, true) then
+				return boss[2]
+			end
+		end
+	end
+
+	return "World event"
 end
 
 -- the event you can sign up for right now and whether you already have, or nil
@@ -292,6 +324,11 @@ function Events.status()
 	local name, joined = Events.open()
 	if name then
 		return name .. (joined and ": joined" or ": join now"), true
+	end
+
+	local world = Events.world()
+	if world then
+		return world .. " on", true
 	end
 
 	return Events.next() or "no event", false
@@ -489,7 +526,7 @@ function Alerts.build(Tab, ctx)
 
 	Box:AddToggle({
 		Text = "Show events in the watermark",
-		Description = "Lights up when an event can be joined or is running here. Counts down to the next one otherwise.",
+		Description = "Lights up when an event can be joined or a world event boss is in your server. Counts down to the next event otherwise.",
 		Flag = "AlertWatermark",
 		Default = settings.watermark,
 		Callback = function(value)
@@ -18948,7 +18985,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "ca2f8d8"
+	Id = "a6bbcfe"
 }
 end
 

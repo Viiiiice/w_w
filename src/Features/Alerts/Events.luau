@@ -5,8 +5,9 @@ local Services = require("Util/Services")
 local Workspace = Services.Workspace
 local LocalPlayer = Services.Players.LocalPlayer
 
--- Which event is on, from the same flags the game's own menus read. Signup is shared by every
--- public server and lasts two minutes, then the event itself runs on a server of its own
+-- Which event is on, from the same flags the game's own menus read. There are two kinds:
+-- scheduled ones, with a two minute signup shared by every public server and a server of their own,
+-- and world events, bosses that turn up at random in this one
 local Events = {}
 
 local MODES = {
@@ -14,6 +15,15 @@ local MODES = {
 	{ "ActiveBladeBall", "Temari Ball" },
 	{ "ActiveCTF", "Secure" },
 	{ "ActivePayload", "Convoy" },
+}
+
+-- part of the boss's name, and what the game's guide calls its event
+local BOSSES = {
+	{ "Enmu", "Dream Realm" },
+	{ "Lone Warrior", "Lone Warrior" },
+	{ "Swamp", "Swamp Demon portal" },
+	{ "Kyogai", "Kyogai's house" },
+	{ "Drum", "Kyogai's house" },
 }
 
 local schedule
@@ -31,7 +41,7 @@ local function named(mode)
 	return plain ~= "" and plain .. " event" or "Event"
 end
 
--- the event this server is running, or nil
+-- the scheduled event this server is running, or nil
 function Events.running()
 	for _, mode in MODES do
 		if Workspace:GetAttribute(mode[1]) then
@@ -46,7 +56,27 @@ function Events.running()
 		return named(display and display:GetAttribute("DisplayName"))
 	end
 
-	return Workspace:GetAttribute("HasWorldEvent") and "World event" or nil
+	return nil
+end
+
+-- the world event in this server, or nil. Its boss can be too far away to be loaded, and then it
+-- has no name
+function Events.world()
+	if not Workspace:GetAttribute("HasWorldEvent") then
+		return nil
+	end
+
+	local characters = Path.find(Config.Alerts.Characters)
+	for _, character in characters and characters:GetChildren() or {} do
+		local name = character:GetAttribute("IsNPC") and character:GetAttribute("NPCName")
+		for _, boss in name and BOSSES or {} do
+			if tostring(name):find(boss[1], 1, true) then
+				return boss[2]
+			end
+		end
+	end
+
+	return "World event"
 end
 
 -- the event you can sign up for right now and whether you already have, or nil
@@ -91,6 +121,11 @@ function Events.status()
 	local name, joined = Events.open()
 	if name then
 		return name .. (joined and ": joined" or ": join now"), true
+	end
+
+	local world = Events.world()
+	if world then
+		return world .. " on", true
 	end
 
 	return Events.next() or "no event", false
