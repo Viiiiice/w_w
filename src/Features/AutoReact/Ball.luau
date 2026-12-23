@@ -18,8 +18,9 @@ local SOONER = 0.04
 
 local SAMPLES = 8
 local WALK = 40 -- faster than this is a dash or a fling, which won't last
-local AGAIN = 0.35
-local SWING_AGAIN = 0.08
+-- One press for each time it comes at you. At high ping it still looks like it's after you for a while
+-- once it's parried, and a parry that met nothing isn't back any sooner than this
+local AGAIN = 1
 
 -- Parries the ball in Temari Ball. The server puts its place, the time and who it's after on the
 -- ball itself.
@@ -124,13 +125,16 @@ local function step(dt)
 	end
 
 	local busy = Ready.busy(character, now)
-	if busy and busy ~= "swinging" or UserInputService:GetFocusedTextBox() then
+	-- the game ignores one that gets there during your own swing
+	if busy == "swinging" and Ready.swingLeft(now) <= Engine.ping() then
+		busy = nil
+	end
+	if busy or UserInputService:GetFocusedTextBox() then
 		return
 	end
 	if Engine.send("Parry") then
 		Engine.hold(Engine.settings.holdTime)
-		-- one pressed during your own swing is ignored by the game
-		nextPress = now + (busy and SWING_AGAIN or AGAIN)
+		nextPress = now + AGAIN
 	end
 end
 

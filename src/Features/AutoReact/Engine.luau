@@ -563,6 +563,14 @@ local function cancelsSwing(w, marker, position, now)
 	return false
 end
 
+-- Whether the parry you sent last is still up when this lands. At high ping the game takes a while to
+-- show it, and pressing again would only start another one after it
+local function covered(w, marker, position, now)
+	local arrives = (lastFire.Parry or -math.huge) + Engine.ping()
+
+	return now + (marker.t - position) / w.speed <= arrives + PARRY_TIME
+end
+
 -- returns whether that marker is done with. While a press could still count in time, one that
 -- can't be made yet is tried again on the next frame
 local function fire(w, marker, position, now)
@@ -576,6 +584,13 @@ local function fire(w, marker, position, now)
 		if reason == "stun" then
 			action, ok = "Parry", true
 		end
+	end
+	if ok and action == "Parry" and covered(w, marker, position, now) then
+		attempt.reason = nil
+		attempt.action = action
+		attempt.pressedAt = lastFire.Parry
+
+		return true
 	end
 	if ok and action == "Parry" then
 		reason = Ready.busy(LocalPlayer.Character, now)

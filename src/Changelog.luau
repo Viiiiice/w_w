@@ -1,11 +1,11 @@
 return {
 	{
-		Version = "2.8.22",
+		Version = "2.8.23",
 		Date = "2026-12-23",
 		Changes = {
-			"Auto react parries the ball in Temari Ball, timed by its speed, your ping and how you're moving",
-			"While that event is on it leaves other attacks alone, so your parry is ready for the ball",
-			"Turn it off under Auto react with \"Parry the ball in Temari Ball\""
+			"Temari Ball: no more second parry press at high ping after the first one landed",
+			"Fights: hits right after each other share one parry instead of getting a press each",
+			"Temari Ball: waits for your own swing to end, then presses once"
 		}
 	}
 }

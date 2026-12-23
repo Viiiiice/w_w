@@ -1,4 +1,4 @@
--- w_w v2 build 5bc4361, bundled by build.py. Edit src/ instead.
+-- w_w v2 build b6bd5d9, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,12 +23,12 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.8.22",
+		Version = "2.8.23",
 		Date = "2026-12-23",
 		Changes = {
-			"Auto react parries the ball in Temari Ball, timed by its speed, your ping and how you're moving",
-			"While that event is on it leaves other attacks alone, so your parry is ready for the ball",
-			"Turn it off under Auto react with \"Parry the ball in Temari Ball\""
+			"Temari Ball: no more second parry press at high ping after the first one landed",
+			"Fights: hits right after each other share one parry instead of getting a press each",
+			"Temari Ball: waits for your own swing to end, then presses once"
 		}
 	}
 }
@@ -6725,8 +6725,9 @@ local SOONER = 0.04
 
 local SAMPLES = 8
 local WALK = 40 -- faster than this is a dash or a fling, which won't last
-local AGAIN = 0.35
-local SWING_AGAIN = 0.08
+-- One press for each time it comes at you. At high ping it still looks like it's after you for a while
+-- once it's parried, and a parry that met nothing isn't back any sooner than this
+local AGAIN = 1
 
 -- Parries the ball in Temari Ball. The server puts its place, the time and who it's after on the
 -- ball itself.
@@ -6831,13 +6832,16 @@ local function step(dt)
 	end
 
 	local busy = Ready.busy(character, now)
-	if busy and busy ~= "swinging" or UserInputService:GetFocusedTextBox() then
+	-- the game ignores one that gets there during your own swing
+	if busy == "swinging" and Ready.swingLeft(now) <= Engine.ping() then
+		busy = nil
+	end
+	if busy or UserInputService:GetFocusedTextBox() then
 		return
 	end
 	if Engine.send("Parry") then
 		Engine.hold(Engine.settings.holdTime)
-		-- one pressed during your own swing is ignored by the game
-		nextPress = now + (busy and SWING_AGAIN or AGAIN)
+		nextPress = now + AGAIN
 	end
 end
 
@@ -7422,6 +7426,14 @@ local function cancelsSwing(w, marker, position, now)
 	return false
 end
 
+-- Whether the parry you sent last is still up when this lands. At high ping the game takes a while to
+-- show it, and pressing again would only start another one after it
+local function covered(w, marker, position, now)
+	local arrives = (lastFire.Parry or -math.huge) + Engine.ping()
+
+	return now + (marker.t - position) / w.speed <= arrives + PARRY_TIME
+end
+
 -- returns whether that marker is done with. While a press could still count in time, one that
 -- can't be made yet is tried again on the next frame
 local function fire(w, marker, position, now)
@@ -7435,6 +7447,13 @@ local function fire(w, marker, position, now)
 		if reason == "stun" then
 			action, ok = "Parry", true
 		end
+	end
+	if ok and action == "Parry" and covered(w, marker, position, now) then
+		attempt.reason = nil
+		attempt.action = action
+		attempt.pressedAt = lastFire.Parry
+
+		return true
 	end
 	if ok and action == "Parry" then
 		reason = Ready.busy(LocalPlayer.Character, now)
@@ -19886,7 +19905,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "5bc4361"
+	Id = "b6bd5d9"
 }
 end
 
