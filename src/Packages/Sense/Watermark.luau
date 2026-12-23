@@ -1,5 +1,5 @@
 -- Watermark
--- Small status box in the top-right corner: title | player | fps | time.
+-- Small status box in the top-right corner: title | player | fps | time, then the status if one is set.
 -- Container: ReplicatedStorage.Sense
 
 local Players = game:GetService("Players")
@@ -96,23 +96,34 @@ function Watermark.new(library: any, options: Types.WatermarkOptions): any
 	local player = Players.LocalPlayer :: Player
 	local frames, elapsed = 0, 0
 
-	local function refresh(fps: number)
-		label.Text = string.format(
+	self._fps = 60
+
+	function self.Refresh()
+		local text = string.format(
 			'<font color="#%s">%s</font> | %s | %d fps | %s',
 			Theme.Accent:ToHex(),
 			self.Title,
 			player.Name,
-			fps,
+			self._fps,
 			os.date("%H:%M:%S")
 		)
+
+		local status: Types.WatermarkStatus? = library._watermarkStatus
+		if status and status.Active then
+			text ..= string.format(' | <font color="#%s"><b>%s</b></font>', Theme.Accent:ToHex(), status.Text)
+		elseif status then
+			text ..= " | " .. status.Text
+		end
+		label.Text = text
 	end
-	refresh(60)
+	self.Refresh()
 
 	self._connection = library:Connect(RunService.RenderStepped, function(deltaTime: number)
 		frames += 1
 		elapsed += deltaTime
 		if elapsed >= UPDATE_INTERVAL then
-			refresh(math.round(frames / elapsed))
+			self._fps = math.round(frames / elapsed)
+			self.Refresh()
 			frames, elapsed = 0, 0
 		end
 	end)

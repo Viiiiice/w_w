@@ -155,4 +155,8 @@ return {
 			Dash = "Q" 
 		},
 	},
+	Alerts = {
+		Schedule = "ReplicatedStorage.Info.Events",
+		State = "ReplicatedStorage.State",
+	},
 }

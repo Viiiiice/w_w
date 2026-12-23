@@ -1,4 +1,4 @@
--- w_w v2 build f88da24, bundled by build.py. Edit src/ instead.
+-- w_w v2 build ca2f8d8, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,11 +23,11 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.8.16",
-		Date = "2026-12-22",
+		Version = "2.8.17",
+		Date = "2026-12-23",
 		Changes = {
-			"Auto react feints your own M1 when it's in the way of a parry (toggle under When to react)",
-			"It knows exactly when your swing stops blocking a parry, so fewer presses are ignored"
+			"The watermark lights up when an event or gauntlet can be joined, and counts down to the next one",
+			"The event sound now rings off the game's own event flag, not just words on screen"
 		}
 	}
 }
@@ -191,11 +191,118 @@ return {
 			Dash = "Q" 
 		},
 	},
+	Alerts = {
+		Schedule = "ReplicatedStorage.Info.Events",
+		State = "ReplicatedStorage.State",
+	},
 }
+end
+
+__modules["Features/Alerts/Events"] = function()
+local Config = require("Config")
+local Path = require("Util/Path")
+local Services = require("Util/Services")
+
+local Workspace = Services.Workspace
+local LocalPlayer = Services.Players.LocalPlayer
+
+-- Which event is on, from the same flags the game's own menus read. Signup is shared by every
+-- public server and lasts two minutes, then the event itself runs on a server of its own
+local Events = {}
+
+local MODES = {
+	{ "ActiveGauntlet", "Gauntlet" },
+	{ "ActiveBladeBall", "Temari Ball" },
+	{ "ActiveCTF", "Secure" },
+	{ "ActivePayload", "Convoy" },
+}
+
+local schedule
+
+function Events.load()
+	local ok, module = pcall(require, Path.find(Config.Alerts.Schedule))
+
+	schedule = ok and type(module) == "table" and module or nil
+end
+
+local function named(mode)
+	-- the watermark is rich text
+	local plain = type(mode) == "string" and mode:gsub("<[^>]*>", ""):gsub("[<>&]", "") or ""
+
+	return plain ~= "" and plain .. " event" or "Event"
+end
+
+-- the event this server is running, or nil
+function Events.running()
+	for _, mode in MODES do
+		if Workspace:GetAttribute(mode[1]) then
+			return mode[2]
+		end
+	end
+
+	if Workspace:GetAttribute("ActiveEvent") then
+		local state = Path.find(Config.Alerts.State)
+		local display = state and state:FindFirstChild("EventDisplay")
+
+		return named(display and display:GetAttribute("DisplayName"))
+	end
+
+	return Workspace:GetAttribute("HasWorldEvent") and "World event" or nil
+end
+
+-- the event you can sign up for right now and whether you already have, or nil
+function Events.open()
+	local mode = Workspace:GetAttribute("EventSignup")
+	-- what the button in the Servers menu says
+	local action = LocalPlayer:GetAttribute("GauntletAction")
+	if not mode and not action then
+		return nil
+	end
+
+	local button = tostring(action)
+	local joined = button:find("Joining", 1, true) ~= nil or button:find("Cancel", 1, true) ~= nil
+	if mode or button:find("Event", 1, true) then
+		return named(mode), joined
+	end
+
+	return "Gauntlet", joined
+end
+
+-- "event in 1h 6m", or nil when the game's schedule can't be read
+function Events.next()
+	local ok, text = pcall(function()
+		local times = schedule.GetSchedule(math.floor(Workspace:GetServerTimeNow()))
+		if times.NextGauntlet < times.NextEvent then
+			return "gauntlet in " .. times.NextGauntletIn
+		end
+
+		return "event in " .. times.NextEventIn
+	end)
+
+	return ok and text or nil
+end
+
+-- what the watermark says, and whether something is on
+function Events.status()
+	local running = Events.running()
+	if running then
+		return running .. " on", true
+	end
+
+	local name, joined = Events.open()
+	if name then
+		return name .. (joined and ": joined" or ": join now"), true
+	end
+
+	return Events.next() or "no event", false
+end
+
+return Events
 end
 
 __modules["Features/Alerts"] = function()
 local Services = require("Util/Services")
+local Events = require("Features/Alerts/Events")
 
 local Players = Services.Players
 local SoundService = Services.SoundService
@@ -208,12 +315,14 @@ local SCAN = 1
 local REPEAT_GAP = 60 -- the same prompt coming back doesn't ring again this soon
 local PINGS = 3
 local PING_GAP = 0.35
+local SAME_EVENT = 10 -- an event and its prompt show up about together, and ring once
 
 -- Rings when the game asks for you, so you hear it while tabbed out.
 local Alerts = {
 	settings = {
 		enabled = true,
 		tabbedOnly = true,
+		watermark = true,
 		words = nil,
 		volume = 3,
 	},
@@ -300,7 +409,9 @@ function Alerts.build(Tab, ctx)
 	local focused = true
 	local sound
 	local rang = {}
+	local lastRing = -math.huge
 	local shown -- what was up at the last look, nil until there has been one
+	local wasOpen = true -- whether an event could be joined then
 
 	local function ring()
 		if not sound then
@@ -329,7 +440,7 @@ function Alerts.build(Tab, ctx)
 	end
 
 	local function alert(key, text)
-		if rang[key] and os.clock() - rang[key] < REPEAT_GAP then
+		if rang[key] and os.clock() - rang[key] < REPEAT_GAP or os.clock() - lastRing < SAME_EVENT then
 			return
 		end
 		if settings.tabbedOnly and looking() then
@@ -337,11 +448,18 @@ function Alerts.build(Tab, ctx)
 		end
 
 		rang[key] = os.clock()
+		lastRing = os.clock()
 		ring()
 		ctx.notify("Event alert", (text:gsub("<[^>]->", "")), 8)
 	end
 
 	local function scan()
+		local open = Events.open()
+		if open and not wasOpen and settings.enabled then
+			alert("signup", open .. " open, join now")
+		end
+		wasOpen = open ~= nil
+
 		local gui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
 		if not settings.enabled or not gui then
 			shown = nil
@@ -359,11 +477,30 @@ function Alerts.build(Tab, ctx)
 		shown = found
 	end
 
+	local function showStatus()
+		if settings.watermark then
+			ctx.Sense:SetWatermarkStatus(Events.status())
+		else
+			ctx.Sense:SetWatermarkStatus(nil)
+		end
+	end
+
 	local Box = Tab:AddGroupbox({ Name = "Event alert", Side = "Left" })
 
 	Box:AddToggle({
+		Text = "Show events in the watermark",
+		Description = "Lights up when an event can be joined or is running here. Counts down to the next one otherwise.",
+		Flag = "AlertWatermark",
+		Default = settings.watermark,
+		Callback = function(value)
+			settings.watermark = value
+			showStatus()
+		end,
+	})
+
+	Box:AddToggle({
 		Text = "Sound when an event starts",
-		Description = "Rings when one of these words shows up on screen or in a system message.",
+		Description = "Rings when an event can be joined, or when one of these words shows up on screen or in a system message.",
 		Flag = "AlertEnabled",
 		Default = settings.enabled,
 		Callback = function(value)
@@ -429,10 +566,13 @@ function Alerts.build(Tab, ctx)
 	end)
 
 	trove:Spawn(function()
+		Events.load()
 		while true do
-			local ok, err = pcall(scan)
-			if not ok then
-				warn("[w_w] event alert:", err)
+			for _, look in { showStatus, scan } do
+				local ok, err = pcall(look)
+				if not ok then
+					warn("[w_w] event alert:", err)
+				end
 			end
 			task.wait(SCAN)
 		end
@@ -16512,6 +16652,11 @@ export type WatermarkOptions = {
 	Title: string?,
 }
 
+export type WatermarkStatus = {
+	Text: string,
+	Active: boolean,
+}
+
 -- X counts back from the right edge of the screen, Y down from the top.
 export type WatermarkPosition = {
 	X: number,
@@ -16708,7 +16853,7 @@ end
 
 __modules["Packages/Sense/Watermark"] = function()
 -- Watermark
--- Small status box in the top-right corner: title | player | fps | time.
+-- Small status box in the top-right corner: title | player | fps | time, then the status if one is set.
 -- Container: ReplicatedStorage.Sense
 
 local Players = game:GetService("Players")
@@ -16805,23 +16950,34 @@ function Watermark.new(library: any, options: Types.WatermarkOptions): any
 	local player = Players.LocalPlayer :: Player
 	local frames, elapsed = 0, 0
 
-	local function refresh(fps: number)
-		label.Text = string.format(
+	self._fps = 60
+
+	function self.Refresh()
+		local text = string.format(
 			'<font color="#%s">%s</font> | %s | %d fps | %s',
 			Theme.Accent:ToHex(),
 			self.Title,
 			player.Name,
-			fps,
+			self._fps,
 			os.date("%H:%M:%S")
 		)
+
+		local status: Types.WatermarkStatus? = library._watermarkStatus
+		if status and status.Active then
+			text ..= string.format(' | <font color="#%s"><b>%s</b></font>', Theme.Accent:ToHex(), status.Text)
+		elseif status then
+			text ..= " | " .. status.Text
+		end
+		label.Text = text
 	end
-	refresh(60)
+	self.Refresh()
 
 	self._connection = library:Connect(RunService.RenderStepped, function(deltaTime: number)
 		frames += 1
 		elapsed += deltaTime
 		if elapsed >= UPDATE_INTERVAL then
-			refresh(math.round(frames / elapsed))
+			self._fps = math.round(frames / elapsed)
+			self.Refresh()
 			frames, elapsed = 0, 0
 		end
 	end)
@@ -17235,6 +17391,7 @@ local Library = {
 	_external = {} :: {[any]: boolean},
 	_popup = nil :: Popup?,
 	_watermark = nil :: any,
+	_watermarkStatus = nil :: Types.WatermarkStatus?,
 	_keybindList = nil :: any,
 	_keybinds = {} :: {any},
 	_texture = nil :: any,
@@ -17390,6 +17547,14 @@ function Library:SetWatermark(options: (WatermarkOptions | boolean)?): any
 	return self._watermark
 end
 
+-- Adds a last part to the watermark, in the accent color while active. nil takes it away.
+function Library:SetWatermarkStatus(text: string?, active: boolean?)
+	self._watermarkStatus = if text then { Text = text, Active = active == true } else nil
+	if self._watermark then
+		self._watermark:Refresh()
+	end
+end
+
 -- Where the watermark was dragged to, for saving. nil while it is in its default corner.
 function Library:GetWatermarkPosition(): Types.WatermarkPosition?
 	return Watermark.getPosition()
@@ -17528,6 +17693,7 @@ function Library:Unload()
 
 	self._popup = nil
 	self._watermark = nil
+	self._watermarkStatus = nil
 	self._keybindList = nil
 	self._texture = nil
 	self._modal = nil
@@ -18782,7 +18948,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "f88da24"
+	Id = "ca2f8d8"
 }
 end
 

@@ -64,6 +64,7 @@ local Library = {
 	_external = {} :: {[any]: boolean},
 	_popup = nil :: Popup?,
 	_watermark = nil :: any,
+	_watermarkStatus = nil :: Types.WatermarkStatus?,
 	_keybindList = nil :: any,
 	_keybinds = {} :: {any},
 	_texture = nil :: any,
@@ -219,6 +220,14 @@ function Library:SetWatermark(options: (WatermarkOptions | boolean)?): any
 	return self._watermark
 end
 
+-- Adds a last part to the watermark, in the accent color while active. nil takes it away.
+function Library:SetWatermarkStatus(text: string?, active: boolean?)
+	self._watermarkStatus = if text then { Text = text, Active = active == true } else nil
+	if self._watermark then
+		self._watermark:Refresh()
+	end
+end
+
 -- Where the watermark was dragged to, for saving. nil while it is in its default corner.
 function Library:GetWatermarkPosition(): Types.WatermarkPosition?
 	return Watermark.getPosition()
@@ -357,6 +366,7 @@ function Library:Unload()
 
 	self._popup = nil
 	self._watermark = nil
+	self._watermarkStatus = nil
 	self._keybindList = nil
 	self._texture = nil
 	self._modal = nil

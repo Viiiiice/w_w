@@ -1,4 +1,5 @@
 local Services = require("Util/Services")
+local Events = require("Features/Alerts/Events")
 
 local Players = Services.Players
 local SoundService = Services.SoundService
@@ -11,12 +12,14 @@ local SCAN = 1
 local REPEAT_GAP = 60 -- the same prompt coming back doesn't ring again this soon
 local PINGS = 3
 local PING_GAP = 0.35
+local SAME_EVENT = 10 -- an event and its prompt show up about together, and ring once
 
 -- Rings when the game asks for you, so you hear it while tabbed out.
 local Alerts = {
 	settings = {
 		enabled = true,
 		tabbedOnly = true,
+		watermark = true,
 		words = nil,
 		volume = 3,
 	},
@@ -103,7 +106,9 @@ function Alerts.build(Tab, ctx)
 	local focused = true
 	local sound
 	local rang = {}
+	local lastRing = -math.huge
 	local shown -- what was up at the last look, nil until there has been one
+	local wasOpen = true -- whether an event could be joined then
 
 	local function ring()
 		if not sound then
@@ -132,7 +137,7 @@ function Alerts.build(Tab, ctx)
 	end
 
 	local function alert(key, text)
-		if rang[key] and os.clock() - rang[key] < REPEAT_GAP then
+		if rang[key] and os.clock() - rang[key] < REPEAT_GAP or os.clock() - lastRing < SAME_EVENT then
 			return
 		end
 		if settings.tabbedOnly and looking() then
@@ -140,11 +145,18 @@ function Alerts.build(Tab, ctx)
 		end
 
 		rang[key] = os.clock()
+		lastRing = os.clock()
 		ring()
 		ctx.notify("Event alert", (text:gsub("<[^>]->", "")), 8)
 	end
 
 	local function scan()
+		local open = Events.open()
+		if open and not wasOpen and settings.enabled then
+			alert("signup", open .. " open, join now")
+		end
+		wasOpen = open ~= nil
+
 		local gui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
 		if not settings.enabled or not gui then
 			shown = nil
@@ -162,11 +174,30 @@ function Alerts.build(Tab, ctx)
 		shown = found
 	end
 
+	local function showStatus()
+		if settings.watermark then
+			ctx.Sense:SetWatermarkStatus(Events.status())
+		else
+			ctx.Sense:SetWatermarkStatus(nil)
+		end
+	end
+
 	local Box = Tab:AddGroupbox({ Name = "Event alert", Side = "Left" })
 
 	Box:AddToggle({
+		Text = "Show events in the watermark",
+		Description = "Lights up when an event can be joined or is running here. Counts down to the next one otherwise.",
+		Flag = "AlertWatermark",
+		Default = settings.watermark,
+		Callback = function(value)
+			settings.watermark = value
+			showStatus()
+		end,
+	})
+
+	Box:AddToggle({
 		Text = "Sound when an event starts",
-		Description = "Rings when one of these words shows up on screen or in a system message.",
+		Description = "Rings when an event can be joined, or when one of these words shows up on screen or in a system message.",
 		Flag = "AlertEnabled",
 		Default = settings.enabled,
 		Callback = function(value)
@@ -232,10 +263,13 @@ function Alerts.build(Tab, ctx)
 	end)
 
 	trove:Spawn(function()
+		Events.load()
 		while true do
-			local ok, err = pcall(scan)
-			if not ok then
-				warn("[w_w] event alert:", err)
+			for _, look in { showStatus, scan } do
+				local ok, err = pcall(look)
+				if not ok then
+					warn("[w_w] event alert:", err)
+				end
 			end
 			task.wait(SCAN)
 		end

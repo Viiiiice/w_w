@@ -98,6 +98,11 @@ export type WatermarkOptions = {
 	Title: string?,
 }
 
+export type WatermarkStatus = {
+	Text: string,
+	Active: boolean,
+}
+
 -- X counts back from the right edge of the screen, Y down from the top.
 export type WatermarkPosition = {
 	X: number,
