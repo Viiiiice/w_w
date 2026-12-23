@@ -1,11 +1,11 @@
 return {
 	{
-		Version = "2.8.21",
+		Version = "2.8.22",
 		Date = "2026-12-23",
 		Changes = {
-			"Alerts tab: shows how many other servers have a world event on, with a button to join one",
-			"The button picks the event that started last, and skips full servers",
-			"It won't leave while you're in combat, and rings when another server gets an event if none had one"
+			"Auto react parries the ball in Temari Ball, timed by its speed, your ping and how you're moving",
+			"While that event is on it leaves other attacks alone, so your parry is ready for the ball",
+			"Turn it off under Auto react with \"Parry the ball in Temari Ball\""
 		}
 	}
 }

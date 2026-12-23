@@ -62,6 +62,8 @@ local Engine = {
 	Switched = Signal.new(),
 	Missed = Signal.new(),
 	lastMiss = nil,
+	-- while something else needs your parry, attacks are left alone
+	paused = false,
 }
 
 local VK = {
@@ -841,7 +843,7 @@ local function onPlayed(model, track, rawId)
 
 	local reach = s.useHitboxes and Reactions.reach(r, s.hitboxPadding) or 0
 	local limit = math.max(rangeOf(id), reach)
-	if distance > limit + LUNGE or not (s.enabled or s.learn) then
+	if Engine.paused or distance > limit + LUNGE or not (s.enabled or s.learn) then
 		return
 	end
 	if not Rules.canHit(model, LocalPlayer.Character) then

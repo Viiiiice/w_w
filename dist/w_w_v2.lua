@@ -1,4 +1,4 @@
--- w_w v2 build b97cabe, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 5bc4361, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,12 +23,12 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.8.21",
+		Version = "2.8.22",
 		Date = "2026-12-23",
 		Changes = {
-			"Alerts tab: shows how many other servers have a world event on, with a button to join one",
-			"The button picks the event that started last, and skips full servers",
-			"It won't leave while you're in combat, and rings when another server gets an event if none had one"
+			"Auto react parries the ball in Temari Ball, timed by its speed, your ping and how you're moving",
+			"While that event is on it leaves other attacks alone, so your parry is ready for the ball",
+			"Turn it off under Auto react with \"Parry the ball in Temari Ball\""
 		}
 	}
 }
@@ -186,6 +186,10 @@ return {
 			"82308589095236",
 			-- the Leap that opens a Kick: it never hits, and pressing for it spoils the Kick's parry
 			"73079616652147",
+		},
+		Ball = {
+			Arena = "Workspace.TemariBallArena_Live",
+			Name = "EventBall_Live",
 		},
 		Keys = { 
 			Parry = "F", 
@@ -6700,6 +6704,158 @@ end
 return AutoFarm
 end
 
+__modules["Features/AutoReact/Ball"] = function()
+local Config = require("Config")
+local Path = require("Util/Path")
+local Services = require("Util/Services")
+local Engine = require("Features/AutoReact/Engine")
+local Ready = require("Features/AutoReact/Ready")
+
+local Workspace = Services.Workspace
+local RunService = Services.RunService
+local UserInputService = Services.UserInputService
+local LocalPlayer = Services.Players.LocalPlayer
+
+-- all measured in matches
+local HIT = 5 -- studs from you where it counts as a hit
+local START_SPEED = 25
+local FASTER = 15 -- studs a second it gains with every parry
+-- a parry stops the ball for about 0.3 s here, so it can go up a little sooner than in a fight
+local SOONER = 0.04
+
+local SAMPLES = 8
+local WALK = 40 -- faster than this is a dash or a fling, which won't last
+local AGAIN = 0.35
+local SWING_AGAIN = 0.08
+
+-- Parries the ball in Temari Ball. The server puts its place, the time and who it's after on the
+-- ball itself.
+local Ball = {
+	settings = {
+		enabled = true,
+	},
+}
+
+local ball
+local target
+local samples = {}
+local speed = START_SPEED
+local nextPress = 0
+
+local function read(now)
+	local arena = Path.find(Config.AutoReact.Ball.Arena)
+	local current = arena and arena:FindFirstChild(Config.AutoReact.Ball.Name)
+	if current ~= ball then
+		ball, target = current, nil
+		speed = START_SPEED - FASTER
+	end
+	if not ball then
+		return
+	end
+
+	local after = ball:GetAttribute("BladeBallTargetUserId")
+	if after ~= target then
+		target = after
+		-- until it's been seen moving
+		speed += FASTER
+		table.clear(samples)
+		nextPress = 0
+	end
+
+	local position, t = ball:GetAttribute("NetPos"), ball:GetAttribute("NetT")
+	local last = samples[#samples]
+	if typeof(position) ~= "Vector3" or type(t) ~= "number" or last and last.t == t then
+		return
+	end
+	table.insert(samples, { position = position, t = t, at = now })
+	if #samples > SAMPLES then
+		table.remove(samples, 1)
+	end
+end
+
+-- seconds between a parry pressed now getting to the server and the ball reaching you there. By then
+-- the ball is a whole ping further than what you see, while you're where you are on your screen
+local function spare(root, now)
+	local first, last = samples[1], samples[#samples]
+	if not last then
+		return nil
+	end
+
+	local offset = root.Position - last.position
+	local distance = offset.Magnitude
+	if distance <= HIT then
+		return -1
+	end
+
+	local toMe = offset / distance
+	local straight = 1
+	if #samples >= 3 and last.t > first.t then
+		local velocity = (last.position - first.position) / (last.t - first.t)
+		if velocity.Magnitude > 1 then
+			speed = velocity.Magnitude
+			-- it can set off sideways, but always turns to you
+			straight = math.max(velocity.Unit:Dot(toMe), 0.5)
+		end
+	end
+
+	local walk = root.AssemblyLinearVelocity
+	local toward = speed * straight
+	local closing = toward - (walk.Magnitude < WALK and walk:Dot(toMe) or 0)
+	local further = toward * (now - last.at + Engine.ping())
+
+	return (distance - HIT - further) / math.max(closing, 1)
+end
+
+local function step(dt)
+	local playing = Ball.settings.enabled and Workspace:GetAttribute("ActiveBladeBall") == true
+	-- a parry spent on somebody's swing is missing when the ball comes
+	Engine.paused = playing
+	if not playing then
+		ball = nil
+		return
+	end
+
+	local now = os.clock()
+	read(now)
+
+	local character = LocalPlayer.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not ball or target ~= LocalPlayer.UserId or not root or not Engine.settings.enabled then
+		return
+	end
+
+	local left = spare(root, now)
+	local wanted = Engine.early() - Engine.ping() + SOONER
+	if not left or left - dt / 2 > wanted or now < nextPress then
+		return
+	end
+
+	local busy = Ready.busy(character, now)
+	if busy and busy ~= "swinging" or UserInputService:GetFocusedTextBox() then
+		return
+	end
+	if Engine.send("Parry") then
+		Engine.hold(Engine.settings.holdTime)
+		-- one pressed during your own swing is ignored by the game
+		nextPress = now + (busy and SWING_AGAIN or AGAIN)
+	end
+end
+
+function Ball.start(trove)
+	trove:Connect(RunService.Heartbeat, function(dt)
+		local ok, err = pcall(step, dt)
+		if not ok then
+			warn("[w_w] ball:", err)
+		end
+	end)
+	trove:Add(function()
+		Engine.paused = false
+	end)
+end
+
+return Ball
+end
+
 __modules["Features/AutoReact/Engine"] = function()
 local Services = require("Util/Services")
 local Config = require("Config")
@@ -6765,6 +6921,8 @@ local Engine = {
 	Switched = Signal.new(),
 	Missed = Signal.new(),
 	lastMiss = nil,
+	-- while something else needs your parry, attacks are left alone
+	paused = false,
 }
 
 local VK = {
@@ -7544,7 +7702,7 @@ local function onPlayed(model, track, rawId)
 
 	local reach = s.useHitboxes and Reactions.reach(r, s.hitboxPadding) or 0
 	local limit = math.max(rangeOf(id), reach)
-	if distance > limit + LUNGE or not (s.enabled or s.learn) then
+	if Engine.paused or distance > limit + LUNGE or not (s.enabled or s.learn) then
 		return
 	end
 	if not Rules.canHit(model, LocalPlayer.Character) then
@@ -10822,6 +10980,7 @@ __modules["Features/AutoReact"] = function()
 local Shorten = require("Util/Shorten")
 local Reactions = require("Features/AutoReact/Reactions")
 local Engine = require("Features/AutoReact/Engine")
+local Ball = require("Features/AutoReact/Ball")
 local HitboxView = require("Features/AutoReact/HitboxView")
 local GameMoves = require("Features/AutoReact/GameMoves")
 local Sources = require("Features/AutoReact/Sources")
@@ -10877,6 +11036,16 @@ local function buildMain(Tab, settings)
 		Default = settings.explain,
 		Callback = function(value)
 			settings.explain = value
+		end,
+	})
+
+	Main:AddToggle({
+		Text = "Parry the ball in Temari Ball",
+		Description = "Parries only the ball while that event is on, and leaves other attacks alone.",
+		Flag = "ReactBall",
+		Default = Ball.settings.enabled,
+		Callback = function(value)
+			Ball.settings.enabled = value
 		end,
 	})
 
@@ -11388,6 +11557,7 @@ function AutoReact.build(Tab, ctx)
 	watchMisses(ctx)
 
 	Engine.start(ctx.trove)
+	Ball.start(ctx.trove)
 	WeaponTiming.start(ctx.trove)
 end
 
@@ -19716,7 +19886,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "b97cabe"
+	Id = "5bc4361"
 }
 end
 

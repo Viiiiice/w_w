@@ -150,6 +150,10 @@ return {
 			-- the Leap that opens a Kick: it never hits, and pressing for it spoils the Kick's parry
 			"73079616652147",
 		},
+		Ball = {
+			Arena = "Workspace.TemariBallArena_Live",
+			Name = "EventBall_Live",
+		},
 		Keys = { 
 			Parry = "F", 
 			Dash = "Q" 

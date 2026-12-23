@@ -1,6 +1,7 @@
 local Shorten = require("Util/Shorten")
 local Reactions = require("Features/AutoReact/Reactions")
 local Engine = require("Features/AutoReact/Engine")
+local Ball = require("Features/AutoReact/Ball")
 local HitboxView = require("Features/AutoReact/HitboxView")
 local GameMoves = require("Features/AutoReact/GameMoves")
 local Sources = require("Features/AutoReact/Sources")
@@ -56,6 +57,16 @@ local function buildMain(Tab, settings)
 		Default = settings.explain,
 		Callback = function(value)
 			settings.explain = value
+		end,
+	})
+
+	Main:AddToggle({
+		Text = "Parry the ball in Temari Ball",
+		Description = "Parries only the ball while that event is on, and leaves other attacks alone.",
+		Flag = "ReactBall",
+		Default = Ball.settings.enabled,
+		Callback = function(value)
+			Ball.settings.enabled = value
 		end,
 	})
 
@@ -567,6 +578,7 @@ function AutoReact.build(Tab, ctx)
 	watchMisses(ctx)
 
 	Engine.start(ctx.trove)
+	Ball.start(ctx.trove)
 	WeaponTiming.start(ctx.trove)
 end
 
