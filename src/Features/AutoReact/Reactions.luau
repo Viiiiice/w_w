@@ -26,6 +26,9 @@ local STRAYS_TO_FORGET = 3
 local MAX_HISTORY = 8
 local PARRIES_TO_AGREE = 2
 local BLOCKS_TO_DASH = 2
+-- hits of one attack closer together than this share a parry
+local LATER_GAP = 0.25
+local UNMET_TO_DROP = 3
 local OUTCOMES = { parried = "Parried", blocked = "Blocked", hit = "Hit" }
 local NOT_PRESSED = {
 	ignored = "set to Ignore",
@@ -169,7 +172,22 @@ local function cleanHistory(list)
 	return #kept > 0 and kept or nil
 end
 
+-- an attack's hits after its first, each learned like the first one was
+local function cleanLater(list)
+	local kept = {}
+	for _, m in ipairs(type(list) == "table" and list or {}) do
+		local t = type(m) == "table" and tonumber(m.t)
+		if t then
+			table.insert(kept, { t = t, action = "Parry", later = true, unmet = tonumber(m.unmet) })
+		end
+	end
+
+	return #kept > 0 and kept or nil
+end
+
 local function migrate(r)
+	r.later = cleanLater(r.later)
+	r.laterSamples = nil
 	r.history = cleanHistory(r.history)
 	r.samples = r.samples or {}
 	for i, s in ipairs(r.samples) do
@@ -350,6 +368,77 @@ local function nearestMarker(r, t)
 	end
 
 	return best
+end
+
+-- whether a hit at `t` is one the attack is already known to have
+local function knownHit(r, t)
+	if t < r.markers[1].t + LATER_GAP then
+		return true
+	end
+	for _, list in { r.markers, r.later or {} } do
+		for _, marker in ipairs(list) do
+			if math.abs(marker.t - t) <= LATER_GAP then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+-- For what reaches you once an attack's first hit was parried: another hit of it, if it keeps coming
+-- at the same moment. Returns the reaction once that's certain
+function Reactions.addLater(id, hit)
+	local r = Reactions.get(id)
+	if not r or r.ignored or #r.markers == 0 or knownHit(r, hit) then
+		return nil
+	end
+
+	local samples = r.laterSamples or {}
+	r.laterSamples = samples
+	table.insert(samples, hit)
+	if #samples > Config.AutoReact.MaxSamples then
+		table.remove(samples, 1)
+	end
+
+	local spread = Config.AutoReact.SampleSpread
+	local t, agree = estimate(samples)
+	if agree < Reactions.hitsNeeded or math.abs(t - hit) > spread then
+		return nil
+	end
+
+	r.later = r.later or {}
+	table.insert(r.later, { t = t, action = "Parry", later = true })
+	table.sort(r.later, function(a, b)
+		return a.t < b.t
+	end)
+	r.laterSamples = nil
+	changed(cleanId(id))
+
+	return r
+end
+
+-- One that stops coming would waste your parry every time. Returns whether it's worth pressing for
+function Reactions.tryLater(id, marker)
+	local r = Reactions.get(id)
+	local index = r and r.later and table.find(r.later, marker)
+	if not index then
+		return false
+	end
+
+	marker.unmet = (marker.unmet or 0) + 1
+	if marker.unmet > UNMET_TO_DROP then
+		table.remove(r.later, index)
+		r.later = #r.later > 0 and r.later or nil
+	end
+	changed(cleanId(id))
+
+	return marker.unmet <= UNMET_TO_DROP
+end
+
+function Reactions.metLater(id, marker)
+	marker.unmet = nil
+	changed(cleanId(id))
 end
 
 local function correct(r, hit)
@@ -946,6 +1035,9 @@ function Reactions.describe(id)
 			break
 		end
 		table.insert(parts, Reactions.describeMarker(m))
+	end
+	for _, m in ipairs(r.later or {}) do
+		table.insert(parts, "then " .. Reactions.describeMarker(m))
 	end
 	local text = table.concat(parts, ", ")
 	if r.hits and #r.hits > 0 then

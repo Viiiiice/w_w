@@ -1,4 +1,4 @@
--- w_w v2 build 8474635, bundled by build.py. Edit src/ instead.
+-- w_w v2 build ea08654, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,12 +23,12 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.8.24",
+		Version = "2.8.25",
 		Date = "2026-12-23",
 		Changes = {
-			"Kyogai's house: once three doors turned out wrong, the last one is marked as the right one",
-			"Doors other players take near you count too",
-			"The doors you tried are still marked when you leave the server and come back within 30 minutes"
+			"Auto react learns attacks that hit more than once in one animation, like the Hand Demon's, and parries every hit",
+			"It picks up the extra hit after two that land at the same moment, whether they hurt you or you parried them yourself",
+			"Swings of big bosses count as reaching further, so they aren't skipped as too far away"
 		}
 	}
 }
@@ -7335,11 +7335,13 @@ end
 
 local HIT_BEFORE = 0.35
 local HIT_AFTER = 0.2
+local PLAYER_WIDTH = 2
 local LEARN_FACING = 100
 local LEARN_AMBIGUOUS = 3
 local LUNGE = 20
 local BLAME_SLACK = 6
 local MIN_HIT = 0.1 -- nothing lands in a swing's first moments
+local LATER_WINDOW = 6 -- how long an attack is watched for more hits
 local STUN_BEFORE = 0.1
 local STUN_SETTLE = 0.15
 local END_SLACK = 0.1
@@ -7418,13 +7420,24 @@ local function ahead(part, seconds)
 end
 
 -- how far away an attack with no hitbox can land from
-local function rangeOf(id)
+-- how much wider than a player something is. A boss's swings reach further the bigger it is
+local function bulk(model)
+	local root = rootOf(model)
+	local size = root and root.Size
+
+	return size and math.max(size.X / PLAYER_WIDTH, 1) or 1
+end
+
+local function rangeOf(id, model)
 	local s = Engine.settings
+	local size = bulk(model)
+	-- distances go by its middle
+	local most = s.range + (size - 1) * PLAYER_WIDTH
 	if Sources.groupOf(id) ~= Sources.SWINGS then
-		return s.range
+		return most
 	end
 
-	return math.min(s.range, math.max(s.swingReach, Reactions.swingReach(id)))
+	return math.min(most, math.max(s.swingReach * size, Reactions.swingReach(id)))
 end
 
 -- whether the hit gets to you, as things stand or carried forward to when it lands
@@ -7464,7 +7477,7 @@ local function canFire(w, marker, position, now)
 	local hit = Engine.settings.useHitboxes and Reactions.hitNear(w.reaction, marker.t)
 	local seconds = math.clamp((marker.t - position) / w.speed, 0, MAX_AHEAD)
 
-	if not reaches(w.model, hit, seconds, rangeOf(w.attempt.id)) then
+	if not reaches(w.model, hit, seconds, rangeOf(w.attempt.id, w.model)) then
 		return false, hit and "outside" or "left"
 	end
 
@@ -7573,6 +7586,10 @@ local function fire(w, marker, position, now)
 		return true
 	end
 
+	if marker.later and not Reactions.tryLater(attempt.id, marker) then
+		return true
+	end
+
 	local sent = Engine.send(action)
 	attempt.reason = nil
 	attempt.action = action
@@ -7667,6 +7684,12 @@ end
 local function watch(model, track, r, elapsed, attempt)
 	local early = Engine.early()
 	local markers = table.clone(r.markers)
+	for _, marker in r.later or {} do
+		table.insert(markers, marker)
+	end
+	table.sort(markers, function(a, b)
+		return a.t < b.t
+	end)
 	local speed = elapsed and 1 or trackSpeed(track)
 	local now = os.clock()
 	local w = {
@@ -7675,6 +7698,7 @@ local function watch(model, track, r, elapsed, attempt)
 		reaction = r,
 		attempt = attempt,
 		markers = markers,
+		single = #r.markers == 1,
 		elapsed = elapsed,
 		next = 1,
 		start = now,
@@ -7708,7 +7732,11 @@ local function prune(now)
 		if p.lastAt then
 			window = math.max(window, p.lastAt + 0.4)
 		end
-		if now - p.start > window or not p.model.Parent then
+		local over = now - p.start > window
+		if p.past then
+			over = not p.track.IsPlaying or now - p.start > LATER_WINDOW
+		end
+		if over or not p.model.Parent then
 			table.remove(pending, i)
 		end
 	end
@@ -7739,6 +7767,7 @@ function Engine.reactionFor(id)
 		learned = ownMarkers and r.learned,
 		agree = ownMarkers and r.agree,
 		landed = ownMarkers and r.landed,
+		later = ownMarkers and r.later or nil,
 		suggested = ownMarkers and r.suggested,
 		markers = ownMarkers and r.markers or fromGame.markers,
 		hits = ownHits and r.hits or fromGame.hits
@@ -7818,7 +7847,7 @@ local function onPlayed(model, track, rawId)
 	end
 
 	local reach = s.useHitboxes and Reactions.reach(r, s.hitboxPadding) or 0
-	local limit = math.max(rangeOf(id), reach)
+	local limit = math.max(rangeOf(id, model), reach)
 	if Engine.paused or distance > limit + LUNGE or not (s.enabled or s.learn) then
 		return
 	end
@@ -7861,7 +7890,9 @@ local function onPlayed(model, track, rawId)
 		agree = r and r.agree or 0,
 		breaksParry = r and r.breaksParry,
 		markerAt = r and r.markers[1] and r.markers[1].t,
-		lastAt = r and r.markers[#r.markers] and r.markers[#r.markers].t
+		lastAt = r and r.markers[#r.markers] and r.markers[#r.markers].t,
+		-- its time says where the track is only when that isn't real time
+		follows = r ~= nil and not r.realTime
 	}
 	if attempt.learn or attempt.fix or attempt.explain then
 		prune(now)
@@ -7891,12 +7922,12 @@ local function attackers(now, anyFacing)
 	local found = {}
 	local strays = {}
 	for _, p in ipairs(pending) do
-		if now - p.start > 0.05 and (p.reason == "stunned" or p.pressedAt or not wasHit(p.model, p.start)) then
+		if now - p.start > 0.05 and (p.past or p.reason == "stunned" or p.pressedAt or not wasHit(p.model, p.start)) then
 			local distance = distanceTo(p.model)
 			local facing = anyFacing or facingMe(p.model, LEARN_FACING)
 			local position = distance <= p.range + BLAME_SLACK and facing and playingAt(p.track)
 			-- a hit this early in a swing belongs to something else
-			if position and position < MIN_HIT then
+			if position and (position < MIN_HIT or p.past and position <= p.past) then
 				position = nil
 			end
 			if position and Reactions.isStray(p.id, position) then
@@ -7950,6 +7981,39 @@ local function record(attempt, kind, position, waited)
 	})
 end
 
+-- an attack that has only begun is likelier than one you already parried
+local function withoutPast(candidates)
+	local fresh = {}
+	for _, c in ipairs(candidates) do
+		if not c.pending.past then
+			table.insert(fresh, c)
+		end
+	end
+
+	return #fresh > 0 and fresh or candidates
+end
+
+-- its hit was parried, so what comes next is another one of the same attack
+local function passed(p)
+	local position = playingAt(p.track)
+	if not position or not p.follows then
+		table.remove(pending, table.find(pending, p))
+		return
+	end
+	p.past = position
+	p.pressedAt, p.reason, p.action = nil, nil, nil
+end
+
+local function learnLater(p, position)
+	local s = Engine.settings
+	if p.learn and s.learn or p.fix and s.fixMarkers then
+		local r = Reactions.addLater(p.id, position)
+		if r then
+			Engine.Learned:Fire(p.id, r)
+		end
+	end
+end
+
 local function onDamaged()
 	local now = os.clock()
 	prune(now)
@@ -7960,16 +8024,23 @@ local function onDamaged()
 			Reactions.noteStray(id)
 		end
 	end
-	local best = closest(facing)
+	local best = closest(withoutPast(facing))
 	local canLearn = best ~= nil
 	if #facing == 0 and Engine.settings.explain then
-		best = closest(attackers(now, true))
+		best = closest(withoutPast((attackers(now, true))))
 	end
 	if not best then
 		return
 	end
 
 	local p = best.pending
+	if p.past and canLearn then
+		learnLater(p, best.position)
+	end
+	if p.past and not p.pressedAt and not p.reason then
+		p.past = best.position
+		return
+	end
 	table.remove(pending, table.find(pending, p))
 	record(p, "hit", best.position, p.pressedAt and now - p.pressedAt)
 	if p.reason == "left" and canLearn and p.group == Sources.SWINGS then
@@ -7981,7 +8052,7 @@ local function onDamaged()
 	if p.pressedAt and p.action == "Dash" and canLearn then
 		Reactions.dashHit(p.id)
 	end
-	if (learn or fix) and canLearn and p.reason ~= "stunned" then
+	if (learn or fix) and canLearn and p.reason ~= "stunned" and not p.past then
 		local r
 		local action = p.breaksParry and "Dash" or Engine.settings.learnAction
 		r, moved = Reactions.addSample(p.id, best.position, action, fix)
@@ -8016,7 +8087,8 @@ function Engine.expect(w)
 		at = w.attempt.pressedAt,
 		early = w.early,
 		marker = w.markers[w.next].t,
-		single = #w.markers == 1,
+		single = w.single and not w.markers[w.next].later,
+		later = w.markers[w.next].later and w.markers[w.next],
 		position = playingAt(w.track),
 		speed = trackSpeed(w.track),
 	})
@@ -8043,13 +8115,25 @@ function Engine.judged(kind)
 	local now = os.clock()
 	local press = answered(now)
 	if not press then
+		-- you parried this one yourself
+		local best = kind == "parried" and closest(withoutPast((attackers(now, false))))
+		if best and best.pending.past then
+			learnLater(best.pending, best.position)
+			best.pending.past = best.position
+		end
+
 		return
 	end
 
 	local attempt = press.attempt
-	-- this attack has been dealt with, so damage taken after it isn't its fault
-	local index = press.single and table.find(pending, attempt)
-	if index then
+	if press.later and kind ~= "auto" then
+		Reactions.metLater(attempt.id, press.later)
+	end
+	-- this attack has been dealt with, so damage taken after it isn't its fault, unless it hits again
+	local index = (press.single or press.later) and table.find(pending, attempt)
+	if index and kind == "parried" then
+		passed(attempt)
+	elseif index then
 		table.remove(pending, index)
 	end
 	if kind == "auto" then
@@ -8059,7 +8143,7 @@ function Engine.judged(kind)
 	-- someone else's attack, or this one's follow-up, could be the one that reached you
 	for _, candidate in ipairs((attackers(now, false))) do
 		local other = candidate.pending
-		local separate = other.model ~= attempt.model or other.start > press.at
+		local separate = not other.past and (other.model ~= attempt.model or other.start > press.at)
 		if separate and (Sources.isAttack(other.id) or Engine.reactionFor(other.id)) then
 			return
 		end
@@ -9230,6 +9314,9 @@ local STRAYS_TO_FORGET = 3
 local MAX_HISTORY = 8
 local PARRIES_TO_AGREE = 2
 local BLOCKS_TO_DASH = 2
+-- hits of one attack closer together than this share a parry
+local LATER_GAP = 0.25
+local UNMET_TO_DROP = 3
 local OUTCOMES = { parried = "Parried", blocked = "Blocked", hit = "Hit" }
 local NOT_PRESSED = {
 	ignored = "set to Ignore",
@@ -9373,7 +9460,22 @@ local function cleanHistory(list)
 	return #kept > 0 and kept or nil
 end
 
+-- an attack's hits after its first, each learned like the first one was
+local function cleanLater(list)
+	local kept = {}
+	for _, m in ipairs(type(list) == "table" and list or {}) do
+		local t = type(m) == "table" and tonumber(m.t)
+		if t then
+			table.insert(kept, { t = t, action = "Parry", later = true, unmet = tonumber(m.unmet) })
+		end
+	end
+
+	return #kept > 0 and kept or nil
+end
+
 local function migrate(r)
+	r.later = cleanLater(r.later)
+	r.laterSamples = nil
 	r.history = cleanHistory(r.history)
 	r.samples = r.samples or {}
 	for i, s in ipairs(r.samples) do
@@ -9554,6 +9656,77 @@ local function nearestMarker(r, t)
 	end
 
 	return best
+end
+
+-- whether a hit at `t` is one the attack is already known to have
+local function knownHit(r, t)
+	if t < r.markers[1].t + LATER_GAP then
+		return true
+	end
+	for _, list in { r.markers, r.later or {} } do
+		for _, marker in ipairs(list) do
+			if math.abs(marker.t - t) <= LATER_GAP then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+-- For what reaches you once an attack's first hit was parried: another hit of it, if it keeps coming
+-- at the same moment. Returns the reaction once that's certain
+function Reactions.addLater(id, hit)
+	local r = Reactions.get(id)
+	if not r or r.ignored or #r.markers == 0 or knownHit(r, hit) then
+		return nil
+	end
+
+	local samples = r.laterSamples or {}
+	r.laterSamples = samples
+	table.insert(samples, hit)
+	if #samples > Config.AutoReact.MaxSamples then
+		table.remove(samples, 1)
+	end
+
+	local spread = Config.AutoReact.SampleSpread
+	local t, agree = estimate(samples)
+	if agree < Reactions.hitsNeeded or math.abs(t - hit) > spread then
+		return nil
+	end
+
+	r.later = r.later or {}
+	table.insert(r.later, { t = t, action = "Parry", later = true })
+	table.sort(r.later, function(a, b)
+		return a.t < b.t
+	end)
+	r.laterSamples = nil
+	changed(cleanId(id))
+
+	return r
+end
+
+-- One that stops coming would waste your parry every time. Returns whether it's worth pressing for
+function Reactions.tryLater(id, marker)
+	local r = Reactions.get(id)
+	local index = r and r.later and table.find(r.later, marker)
+	if not index then
+		return false
+	end
+
+	marker.unmet = (marker.unmet or 0) + 1
+	if marker.unmet > UNMET_TO_DROP then
+		table.remove(r.later, index)
+		r.later = #r.later > 0 and r.later or nil
+	end
+	changed(cleanId(id))
+
+	return marker.unmet <= UNMET_TO_DROP
+end
+
+function Reactions.metLater(id, marker)
+	marker.unmet = nil
+	changed(cleanId(id))
 end
 
 local function correct(r, hit)
@@ -10150,6 +10323,9 @@ function Reactions.describe(id)
 			break
 		end
 		table.insert(parts, Reactions.describeMarker(m))
+	end
+	for _, m in ipairs(r.later or {}) do
+		table.insert(parts, "then " .. Reactions.describeMarker(m))
 	end
 	local text = table.concat(parts, ", ")
 	if r.hits and #r.hits > 0 then
@@ -20003,7 +20179,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "8474635"
+	Id = "ea08654"
 }
 end
 

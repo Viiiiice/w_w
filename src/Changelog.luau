@@ -1,11 +1,11 @@
 return {
 	{
-		Version = "2.8.24",
+		Version = "2.8.25",
 		Date = "2026-12-23",
 		Changes = {
-			"Kyogai's house: once three doors turned out wrong, the last one is marked as the right one",
-			"Doors other players take near you count too",
-			"The doors you tried are still marked when you leave the server and come back within 30 minutes"
+			"Auto react learns attacks that hit more than once in one animation, like the Hand Demon's, and parries every hit",
+			"It picks up the extra hit after two that land at the same moment, whether they hurt you or you parried them yourself",
+			"Swings of big bosses count as reaching further, so they aren't skipped as too far away"
 		}
 	}
 }
