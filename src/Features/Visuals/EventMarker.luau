@@ -1,6 +1,7 @@
 local Services = require("Util/Services")
 local Sense = require("Packages/Sense")
 local Esp = require("Features/Visuals/Esp")
+local HouseDoors = require("Features/Alerts/HouseDoors")
 local WorldEvent = require("Features/Alerts/WorldEvent")
 
 local RunService = Services.RunService
@@ -9,7 +10,7 @@ local LocalPlayer = Services.Players.LocalPlayer
 local MARGIN = 60
 local RAISE = Vector3.new(0, 8, 0)
 
--- Points to the world event. It's drawn on the screen and not in the world, so it works for a place
+-- Points to the world event, and inside Kyogai's house to its doors. It's drawn on the screen and not in the world, so it works for a place
 -- that isn't loaded, and stays on the edge of the screen when that place is out of view.
 local EventMarker = {}
 
@@ -54,6 +55,26 @@ local function labelFor(i)
 	return label
 end
 
+function EventMarker.marks()
+	-- the place on the map means nothing from inside the arena
+	if WorldEvent.inArena() then
+		return HouseDoors.list()
+	end
+
+	local marks = {}
+	for _, event in WorldEvent.list() do
+		if event.position then
+			table.insert(marks, {
+				position = event.position + RAISE,
+				text = string.format("%s\n%dm", event.name, event.distance),
+				color = settings.events.color,
+			})
+		end
+	end
+
+	return marks
+end
+
 local function draw()
 	local camera = workspace.CurrentCamera
 	if not camera then
@@ -61,18 +82,15 @@ local function draw()
 	end
 
 	local shown = 0
-	-- the place on the map means nothing from inside the arena
-	for _, event in WorldEvent.inArena() and {} or WorldEvent.list() do
-		if event.position then
-			shown += 1
-			local label = labelFor(shown)
-			local spot = EventMarker.place(camera:WorldToViewportPoint(event.position + RAISE), camera.ViewportSize)
-			label.Position = UDim2.fromOffset(math.round(spot.X), math.round(spot.Y))
-			label.Text = string.format("%s\n%dm", event.name, event.distance)
-			label.TextColor3 = settings.events.color
-			label.TextSize = settings.textSize + 1
-			label.Visible = true
-		end
+	for _, mark in EventMarker.marks() do
+		shown += 1
+		local label = labelFor(shown)
+		local spot = EventMarker.place(camera:WorldToViewportPoint(mark.position), camera.ViewportSize)
+		label.Position = UDim2.fromOffset(math.round(spot.X), math.round(spot.Y))
+		label.Text = mark.text
+		label.TextColor3 = mark.color
+		label.TextSize = settings.textSize + 1
+		label.Visible = true
 	end
 	for i = shown + 1, #labels do
 		labels[i].Visible = false

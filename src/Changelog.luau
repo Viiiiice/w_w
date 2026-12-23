@@ -1,11 +1,11 @@
 return {
 	{
-		Version = "2.8.19",
+		Version = "2.8.20",
 		Date = "2026-12-23",
 		Changes = {
-			"The watermark says which world event is in your server and how far away it is, from anywhere on the map",
-			"ESP points to the world event, on the edge of the screen when it's out of view. Toggle and color under ESP",
-			"\"Search the map for world events\" can be turned off if it stutters"
+			"Fixed the event search sticking on \"searching\" when you ran into the boss before it was done",
+			"The search shows how far it is, and says when combat pauses it",
+			"Inside Kyogai's house the doors you took are marked right or wrong, and it remembers how often each was right"
 		}
 	}
 }

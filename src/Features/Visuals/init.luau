@@ -238,7 +238,7 @@ function Visuals.build(Tab, ctx)
 
 	Main:AddToggle({
 		Text = "World events",
-		Description = "Points to the world event in your server from any distance, on the edge of the screen when it's behind you.",
+		Description = "Points to the world event in your server from any distance, on the edge of the screen when it's behind you. Inside Kyogai's house it marks the doors you've tried.",
 		Flag = "VisualsEvents",
 		Default = settings.events.enabled,
 		Callback = function(value)

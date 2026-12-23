@@ -1,5 +1,6 @@
 local Services = require("Util/Services")
 local Events = require("Features/Alerts/Events")
+local HouseDoors = require("Features/Alerts/HouseDoors")
 local WorldEvent = require("Features/Alerts/WorldEvent")
 
 local Players = Services.Players
@@ -276,6 +277,7 @@ function Alerts.build(Tab, ctx)
 
 	WorldEvent.wanted.watermark = settings.watermark
 	WorldEvent.start(trove)
+	HouseDoors.start(trove)
 
 	trove:Spawn(function()
 		Events.load()

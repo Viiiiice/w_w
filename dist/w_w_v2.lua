@@ -1,4 +1,4 @@
--- w_w v2 build c8e5d5e, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 38dde13, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,12 +23,12 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.8.19",
+		Version = "2.8.20",
 		Date = "2026-12-23",
 		Changes = {
-			"The watermark says which world event is in your server and how far away it is, from anywhere on the map",
-			"ESP points to the world event, on the edge of the screen when it's out of view. Toggle and color under ESP",
-			"\"Search the map for world events\" can be turned off if it stutters"
+			"Fixed the event search sticking on \"searching\" when you ran into the boss before it was done",
+			"The search shows how far it is, and says when combat pauses it",
+			"Inside Kyogai's house the doors you took are marked right or wrong, and it remembers how often each was right"
 		}
 	}
 }
@@ -197,6 +197,8 @@ return {
 		State = "ReplicatedStorage.State",
 		Characters = "Workspace.Live",
 		Markers = "Workspace.MapMarkers",
+		House = "Workspace.HouseArenaInterior_Active",
+		DoorFile = "w_w/doors.json",
 		-- where the world events with an arena keep it: Kyogai's house and the Dream Realm
 		Arenas = {
 			Vector3.new(12000, 8005, 0),
@@ -315,6 +317,127 @@ end
 return Events
 end
 
+__modules["Features/Alerts/HouseDoors"] = function()
+local Config = require("Config")
+local Path = require("Util/Path")
+local Services = require("Util/Services")
+local Storage = require("Util/Storage")
+
+local Workspace = Services.Workspace
+local LocalPlayer = Services.Players.LocalPlayer
+
+local LOOK = 0.1
+local AT_DOOR = 10
+local AFTER = 3 -- how long after a door you can still be moved by it
+local JUMP = 60 -- no dash covers this between two looks
+local ARENA = 1500
+
+local RIGHT = Color3.fromRGB(110, 230, 120)
+local WRONG = Color3.fromRGB(235, 80, 80)
+local UNKNOWN = Color3.fromRGB(230, 230, 230)
+
+-- The four doors in Kyogai's house. One leads to him and the game doesn't tell which, so the ones
+-- you take are remembered: where a door put you says if it was the right one. How often each was
+-- right is kept over servers, which shows if it's the same door every time.
+local HouseDoors = {}
+
+local tally = {}
+local found = {} -- true or false for the doors taken in this house
+local doors = {}
+local character, at
+local door, doorAt = nil, -math.huge
+
+local function record(name, right)
+	found[name] = right
+
+	local count = tally[name] or { right = 0, wrong = 0 }
+	tally[name] = count
+	local key = right and "right" or "wrong"
+	count[key] += 1
+	Storage.queue(Config.Alerts.DoorFile, 1, function()
+		return tally
+	end)
+end
+
+local function look()
+	if not Workspace:GetAttribute("HasWorldEvent") then
+		table.clear(found)
+		door = nil
+	end
+
+	table.clear(doors)
+	local house = Path.find(Config.Alerts.House)
+	local pads = house and house:FindFirstChild("Pads")
+	for _, pad in pads and pads:GetChildren() or {} do
+		doors[pad.Name] = pad.Position
+	end
+
+	local me = LocalPlayer.Character
+	local position = me and me:GetPivot().Position
+	if me ~= character then
+		-- a new character starts somewhere else by itself
+		character, door = me, nil
+	elseif position and at and door and (position - at).Magnitude > JUMP and os.clock() - doorAt <= AFTER then
+		record(door, (position - Config.Alerts.Arenas[1]).Magnitude < ARENA)
+		door = nil
+	end
+	at = position
+
+	for name, place in position and doors or {} do
+		if (place - position).Magnitude < AT_DOOR then
+			door, doorAt = name, os.clock()
+		end
+	end
+end
+
+-- what to show at each door while you're in the house
+function HouseDoors.list()
+	local list = {}
+	local answer
+	for name in doors do
+		if found[name] then
+			answer = name
+		end
+	end
+
+	for name, position in doors do
+		local count = tally[name]
+		local text, color = "Not tried", UNKNOWN
+		if found[name] ~= nil then
+			text, color = found[name] and "Right door" or "Wrong door", found[name] and RIGHT or WRONG
+		elseif count then
+			text = string.format("Right %d of %d times", count.right, count.right + count.wrong)
+			color = count.right > 0 and RIGHT or UNKNOWN
+		end
+		if not answer or name == answer then
+			table.insert(list, { door = name, position = position, text = text, color = color })
+		end
+	end
+
+	return list
+end
+
+function HouseDoors.start(trove)
+	for name, count in Storage.readJson(Config.Alerts.DoorFile) or {} do
+		if type(count) == "table" then
+			tally[name] = { right = tonumber(count.right) or 0, wrong = tonumber(count.wrong) or 0 }
+		end
+	end
+
+	trove:Spawn(function()
+		while true do
+			local ok, err = pcall(look)
+			if not ok then
+				warn("[w_w] house doors:", err)
+			end
+			task.wait(LOOK)
+		end
+	end)
+end
+
+return HouseDoors
+end
+
 __modules["Features/Alerts/WorldEvent"] = function()
 local Config = require("Config")
 local Path = require("Util/Path")
@@ -363,7 +486,7 @@ local WorldEvent = {
 local events = {}
 local sweeps = 0
 local sweptAt = -math.huge
-local sweeping = false
+local progress -- how much of the map the search has seen, while there is one
 
 local function match(kinds, text)
 	for _, kind in kinds do
@@ -476,7 +599,11 @@ function WorldEvent.text()
 
 	local closest = WorldEvent.list()[1]
 	if not closest then
-		return "World event on" .. (sweeping and ", searching" or sweeps > 0 and ", not found" or "")
+		if progress then
+			return "World event on, " .. (fighting() and "search paused by combat" or string.format("searching %d%%", progress * 100))
+		end
+
+		return "World event on" .. (sweeps > 0 and ", not found" or "")
 	elseif not closest.position or WorldEvent.inArena() then
 		return closest.name .. " on"
 	end
@@ -550,10 +677,12 @@ local function sweep()
 		end
 	end
 
-	for _, spot in spots do
-		-- loading can stutter a little
-		while fighting() do
+	for i, spot in spots do
+		progress = (i - 1) / #spots
+		-- loading can stutter a little. The fight can be with the very boss
+		while fighting() and searching() do
 			task.wait(LOOK)
+			WorldEvent.look()
 		end
 		if not searching() then
 			return
@@ -576,11 +705,10 @@ function WorldEvent.start(trove)
 			local ok, err = pcall(function()
 				WorldEvent.look()
 				if searching() and not fighting() and sweeps < SWEEPS and os.clock() - sweptAt >= SWEEP_GAP then
-					sweeping = true
 					sweep()
 				end
 			end)
-			sweeping = false
+			progress = nil
 			if not ok then
 				warn("[w_w] world event:", err)
 			end
@@ -595,6 +723,7 @@ end
 __modules["Features/Alerts"] = function()
 local Services = require("Util/Services")
 local Events = require("Features/Alerts/Events")
+local HouseDoors = require("Features/Alerts/HouseDoors")
 local WorldEvent = require("Features/Alerts/WorldEvent")
 
 local Players = Services.Players
@@ -871,6 +1000,7 @@ function Alerts.build(Tab, ctx)
 
 	WorldEvent.wanted.watermark = settings.watermark
 	WorldEvent.start(trove)
+	HouseDoors.start(trove)
 
 	trove:Spawn(function()
 		Events.load()
@@ -12504,6 +12634,7 @@ __modules["Features/Visuals/EventMarker"] = function()
 local Services = require("Util/Services")
 local Sense = require("Packages/Sense")
 local Esp = require("Features/Visuals/Esp")
+local HouseDoors = require("Features/Alerts/HouseDoors")
 local WorldEvent = require("Features/Alerts/WorldEvent")
 
 local RunService = Services.RunService
@@ -12512,7 +12643,7 @@ local LocalPlayer = Services.Players.LocalPlayer
 local MARGIN = 60
 local RAISE = Vector3.new(0, 8, 0)
 
--- Points to the world event. It's drawn on the screen and not in the world, so it works for a place
+-- Points to the world event, and inside Kyogai's house to its doors. It's drawn on the screen and not in the world, so it works for a place
 -- that isn't loaded, and stays on the edge of the screen when that place is out of view.
 local EventMarker = {}
 
@@ -12557,6 +12688,26 @@ local function labelFor(i)
 	return label
 end
 
+function EventMarker.marks()
+	-- the place on the map means nothing from inside the arena
+	if WorldEvent.inArena() then
+		return HouseDoors.list()
+	end
+
+	local marks = {}
+	for _, event in WorldEvent.list() do
+		if event.position then
+			table.insert(marks, {
+				position = event.position + RAISE,
+				text = string.format("%s\n%dm", event.name, event.distance),
+				color = settings.events.color,
+			})
+		end
+	end
+
+	return marks
+end
+
 local function draw()
 	local camera = workspace.CurrentCamera
 	if not camera then
@@ -12564,18 +12715,15 @@ local function draw()
 	end
 
 	local shown = 0
-	-- the place on the map means nothing from inside the arena
-	for _, event in WorldEvent.inArena() and {} or WorldEvent.list() do
-		if event.position then
-			shown += 1
-			local label = labelFor(shown)
-			local spot = EventMarker.place(camera:WorldToViewportPoint(event.position + RAISE), camera.ViewportSize)
-			label.Position = UDim2.fromOffset(math.round(spot.X), math.round(spot.Y))
-			label.Text = string.format("%s\n%dm", event.name, event.distance)
-			label.TextColor3 = settings.events.color
-			label.TextSize = settings.textSize + 1
-			label.Visible = true
-		end
+	for _, mark in EventMarker.marks() do
+		shown += 1
+		local label = labelFor(shown)
+		local spot = EventMarker.place(camera:WorldToViewportPoint(mark.position), camera.ViewportSize)
+		label.Position = UDim2.fromOffset(math.round(spot.X), math.round(spot.Y))
+		label.Text = mark.text
+		label.TextColor3 = mark.color
+		label.TextSize = settings.textSize + 1
+		label.Visible = true
 	end
 	for i = shown + 1, #labels do
 		labels[i].Visible = false
@@ -13154,7 +13302,7 @@ function Visuals.build(Tab, ctx)
 
 	Main:AddToggle({
 		Text = "World events",
-		Description = "Points to the world event in your server from any distance, on the edge of the screen when it's behind you.",
+		Description = "Points to the world event in your server from any distance, on the edge of the screen when it's behind you. Inside Kyogai's house it marks the doors you've tried.",
 		Flag = "VisualsEvents",
 		Default = settings.events.enabled,
 		Callback = function(value)
@@ -19393,7 +19541,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "c8e5d5e"
+	Id = "38dde13"
 }
 end
 

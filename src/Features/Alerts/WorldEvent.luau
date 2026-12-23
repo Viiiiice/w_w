@@ -45,7 +45,7 @@ local WorldEvent = {
 local events = {}
 local sweeps = 0
 local sweptAt = -math.huge
-local sweeping = false
+local progress -- how much of the map the search has seen, while there is one
 
 local function match(kinds, text)
 	for _, kind in kinds do
@@ -158,7 +158,11 @@ function WorldEvent.text()
 
 	local closest = WorldEvent.list()[1]
 	if not closest then
-		return "World event on" .. (sweeping and ", searching" or sweeps > 0 and ", not found" or "")
+		if progress then
+			return "World event on, " .. (fighting() and "search paused by combat" or string.format("searching %d%%", progress * 100))
+		end
+
+		return "World event on" .. (sweeps > 0 and ", not found" or "")
 	elseif not closest.position or WorldEvent.inArena() then
 		return closest.name .. " on"
 	end
@@ -232,10 +236,12 @@ local function sweep()
 		end
 	end
 
-	for _, spot in spots do
-		-- loading can stutter a little
-		while fighting() do
+	for i, spot in spots do
+		progress = (i - 1) / #spots
+		-- loading can stutter a little. The fight can be with the very boss
+		while fighting() and searching() do
 			task.wait(LOOK)
+			WorldEvent.look()
 		end
 		if not searching() then
 			return
@@ -258,11 +264,10 @@ function WorldEvent.start(trove)
 			local ok, err = pcall(function()
 				WorldEvent.look()
 				if searching() and not fighting() and sweeps < SWEEPS and os.clock() - sweptAt >= SWEEP_GAP then
-					sweeping = true
 					sweep()
 				end
 			end)
-			sweeping = false
+			progress = nil
 			if not ok then
 				warn("[w_w] world event:", err)
 			end
