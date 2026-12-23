@@ -1,4 +1,4 @@
--- w_w v2 build b6bd5d9, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 8474635, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,12 +23,12 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.8.23",
+		Version = "2.8.24",
 		Date = "2026-12-23",
 		Changes = {
-			"Temari Ball: no more second parry press at high ping after the first one landed",
-			"Fights: hits right after each other share one parry instead of getting a press each",
-			"Temari Ball: waits for your own swing to end, then presses once"
+			"Kyogai's house: once three doors turned out wrong, the last one is marked as the right one",
+			"Doors other players take near you count too",
+			"The doors you tried are still marked when you leave the server and come back within 30 minutes"
 		}
 	}
 }
@@ -203,6 +203,7 @@ return {
 		Markers = "Workspace.MapMarkers",
 		House = "Workspace.HouseArenaInterior_Active",
 		DoorFile = "w_w/doors.json",
+		HouseFile = "w_w/houses.json",
 		Servers = "ReplicatedStorage.EVENTS.ServerLists",
 		CanLeave = "ReplicatedStorage.SharedFunctions.CanExitServer",
 		-- where the world events with an arena keep it: Kyogai's house and the Dream Realm
@@ -330,30 +331,40 @@ local Services = require("Util/Services")
 local Storage = require("Util/Storage")
 
 local Workspace = Services.Workspace
-local LocalPlayer = Services.Players.LocalPlayer
+local Players = Services.Players
+local LocalPlayer = Players.LocalPlayer
 
 local LOOK = 0.1
 local AT_DOOR = 10
 local AFTER = 3 -- how long after a door you can still be moved by it
 local JUMP = 60 -- no dash covers this between two looks
 local ARENA = 1500
+local FLOOR = 100 -- how far above or below a door still counts as in the house
+local KNOWN_FOR = 1800 -- seconds a house is remembered for when you come back to its server
+local HOUSES = 100
 
 local RIGHT = Color3.fromRGB(110, 230, 120)
 local WRONG = Color3.fromRGB(235, 80, 80)
 local UNKNOWN = Color3.fromRGB(230, 230, 230)
 
--- The four doors in Kyogai's house. One leads to him and the game doesn't tell which, so the ones
--- you take are remembered: where a door put you says if it was the right one. How often each was
--- right is kept over servers, which shows if it's the same door every time.
+-- The four doors in Kyogai's house. One leads to him and the game doesn't tell which, so the ones that
+-- you or players around you take are remembered: where it put them says if it was right. How often each was
+-- right is kept over servers, and so is what happened in each house, to find what gives it away.
 local HouseDoors = {}
 
 local tally = {}
+local houses = {}
+local house
 local found = {} -- true or false for the doors taken in this house
 local doors = {}
-local character, at
-local door, doorAt = nil, -math.huge
+local order -- the doors as the game lists them
+local visitors = {} -- where each player is, and the door they were at last
 
-local function record(name, right)
+local function record(name, right, to)
+	-- each door counts once for a house
+	if found[name] == right then
+		return
+	end
 	found[name] = right
 
 	local count = tally[name] or { right = 0, wrong = 0 }
@@ -363,59 +374,144 @@ local function record(name, right)
 	Storage.queue(Config.Alerts.DoorFile, 1, function()
 		return tally
 	end)
+
+	if not house then
+		house = { job = game.JobId, order = order, taken = {} }
+		table.insert(houses, house)
+		if #houses > HOUSES then
+			table.remove(houses, 1)
+		end
+	end
+	house.at = os.time()
+	table.insert(house.taken, { door = name, right = right, to = to })
+	Storage.queue(Config.Alerts.HouseFile, 1, function()
+		return houses
+	end)
+end
+
+-- what you already did in this server's house, before you left and came back
+local function recall()
+	for _, saved in Storage.readJson(Config.Alerts.HouseFile) or {} do
+		if type(saved) == "table" and type(saved.taken) == "table" and type(saved.at) == "number" then
+			table.insert(houses, saved)
+		end
+	end
+
+	for _, saved in houses do
+		if saved.job == game.JobId and os.time() - saved.at < KNOWN_FOR then
+			house = saved
+		end
+	end
+	for _, take in house and house.taken or {} do
+		if type(take) == "table" and type(take.door) == "string" and type(take.right) == "boolean" then
+			found[take.door] = take.right
+		end
+	end
+end
+
+-- the door that leads to him, once it was taken or the others all turned out wrong
+local function answer()
+	local left, count = nil, 0
+	for name in doors do
+		if found[name] then
+			return name
+		elseif found[name] == nil then
+			left = name
+		else
+			count += 1
+		end
+	end
+
+	return count == 3 and left or nil
+end
+
+-- whether a door that put somebody here was the right one, or nil when that can't be told
+local function verdict(player, place, position)
+	if (position - Config.Alerts.Arenas[1]).Magnitude < ARENA then
+		return true
+	elseif player == LocalPlayer or math.abs(position.Y - place.Y) < FLOOR then
+		return false
+	end
+
+	return nil
+end
+
+local function follow(player, visitor)
+	local character = player.Character
+	local position
+	if player == LocalPlayer then
+		position = character and character:GetPivot().Position
+	else
+		-- without it the game has put them out of your sight, and where they seem to be is wrong
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		position = root and root.Position
+	end
+
+	local at, door = visitor.at, visitor.door
+	if character ~= visitor.character then
+		-- a new character starts somewhere else by itself
+		visitor.character, visitor.door = character, nil
+	elseif position and at and door and (position - at).Magnitude > JUMP and os.clock() - visitor.doorAt <= AFTER then
+		local right = verdict(player, visitor.place, position)
+		if right ~= nil then
+			record(door, right, { math.round(position.X), math.round(position.Y), math.round(position.Z) })
+		end
+		visitor.door = nil
+	end
+	visitor.at = position
+
+	for name, place in position and doors or {} do
+		if (place - position).Magnitude < AT_DOOR then
+			visitor.door, visitor.place, visitor.doorAt = name, place, os.clock()
+		end
+	end
 end
 
 local function look()
 	if not Workspace:GetAttribute("HasWorldEvent") then
 		table.clear(found)
-		door = nil
+		house = nil
+		for _, visitor in visitors do
+			visitor.door = nil
+		end
 	end
 
 	table.clear(doors)
-	local house = Path.find(Config.Alerts.House)
-	local pads = house and house:FindFirstChild("Pads")
+	local interior = Path.find(Config.Alerts.House)
+	local pads = interior and interior:FindFirstChild("Pads")
+	local names = {}
 	for _, pad in pads and pads:GetChildren() or {} do
 		doors[pad.Name] = pad.Position
+		table.insert(names, pad.Name)
+	end
+	if #names > 0 then
+		order = names
 	end
 
-	local me = LocalPlayer.Character
-	local position = me and me:GetPivot().Position
-	if me ~= character then
-		-- a new character starts somewhere else by itself
-		character, door = me, nil
-	elseif position and at and door and (position - at).Magnitude > JUMP and os.clock() - doorAt <= AFTER then
-		record(door, (position - Config.Alerts.Arenas[1]).Magnitude < ARENA)
-		door = nil
+	local here = {}
+	for _, player in Players:GetPlayers() do
+		here[player] = visitors[player] or {}
+		follow(player, here[player])
 	end
-	at = position
-
-	for name, place in position and doors or {} do
-		if (place - position).Magnitude < AT_DOOR then
-			door, doorAt = name, os.clock()
-		end
-	end
+	visitors = here
 end
 
 -- what to show at each door while you're in the house
 function HouseDoors.list()
 	local list = {}
-	local answer
-	for name in doors do
-		if found[name] then
-			answer = name
-		end
-	end
-
+	local right = answer()
 	for name, position in doors do
 		local count = tally[name]
 		local text, color = "Not tried", UNKNOWN
-		if found[name] ~= nil then
-			text, color = found[name] and "Right door" or "Wrong door", found[name] and RIGHT or WRONG
+		if name == right then
+			text, color = "Right door", RIGHT
+		elseif found[name] == false then
+			text, color = "Wrong door", WRONG
 		elseif count then
 			text = string.format("Right %d of %d times", count.right, count.right + count.wrong)
 			color = count.right > 0 and RIGHT or UNKNOWN
 		end
-		if not answer or name == answer then
+		if not right or name == right then
 			table.insert(list, { door = name, position = position, text = text, color = color })
 		end
 	end
@@ -429,6 +525,8 @@ function HouseDoors.start(trove)
 			tally[name] = { right = tonumber(count.right) or 0, wrong = tonumber(count.wrong) or 0 }
 		end
 	end
+
+	recall()
 
 	trove:Spawn(function()
 		while true do
@@ -19905,7 +20003,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "b6bd5d9"
+	Id = "8474635"
 }
 end
 
