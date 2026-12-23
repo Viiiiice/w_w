@@ -67,6 +67,10 @@ local Esp = {
 		npcPicked = {},
 		players = group(true, Color3.fromRGB(150, 200, 60)),
 		npcs = group(false, Color3.fromRGB(230, 200, 90)),
+		events = {
+			enabled = true,
+			color = Color3.fromRGB(200, 120, 255)
+		},
 		colors = {
 			demon = Color3.fromRGB(235, 70, 70),
 			health = Color3.fromRGB(90, 220, 110),

@@ -159,5 +159,11 @@ return {
 		Schedule = "ReplicatedStorage.Info.Events",
 		State = "ReplicatedStorage.State",
 		Characters = "Workspace.Live",
+		Markers = "Workspace.MapMarkers",
+		-- where the world events with an arena keep it: Kyogai's house and the Dream Realm
+		Arenas = {
+			Vector3.new(12000, 8005, 0),
+			Vector3.new(12090, 9005, 0),
+		},
 	},
 }

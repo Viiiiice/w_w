@@ -1,5 +1,6 @@
 local Services = require("Util/Services")
 local Events = require("Features/Alerts/Events")
+local WorldEvent = require("Features/Alerts/WorldEvent")
 
 local Players = Services.Players
 local SoundService = Services.SoundService
@@ -186,12 +187,23 @@ function Alerts.build(Tab, ctx)
 
 	Box:AddToggle({
 		Text = "Show events in the watermark",
-		Description = "Lights up when an event can be joined or a world event boss is in your server. Counts down to the next event otherwise.",
+		Description = "Lights up when an event can be joined, or says which world event is in your server and how far away. Counts down to the next event otherwise.",
 		Flag = "AlertWatermark",
 		Default = settings.watermark,
 		Callback = function(value)
 			settings.watermark = value
+			WorldEvent.wanted.watermark = value
 			showStatus()
+		end,
+	})
+
+	Box:AddToggle({
+		Text = "Search the map for world events",
+		Description = "Loads the far parts of the map for a moment to find where one is. Waits until you're out of combat, as it can stutter a little.",
+		Flag = "AlertSearch",
+		Default = WorldEvent.settings.search,
+		Callback = function(value)
+			WorldEvent.settings.search = value
 		end,
 	})
 
@@ -261,6 +273,9 @@ function Alerts.build(Tab, ctx)
 			end
 		end)
 	end)
+
+	WorldEvent.wanted.watermark = settings.watermark
+	WorldEvent.start(trove)
 
 	trove:Spawn(function()
 		Events.load()

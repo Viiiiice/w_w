@@ -1,4 +1,4 @@
--- w_w v2 build a6bbcfe, bundled by build.py. Edit src/ instead.
+-- w_w v2 build c8e5d5e, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,12 +23,12 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.8.18",
+		Version = "2.8.19",
 		Date = "2026-12-23",
 		Changes = {
-			"The watermark lights up when an event can be joined or a world event boss is in your server",
-			"It counts down to the next event or gauntlet the rest of the time",
-			"The event sound now rings off the game's own event flag, not just words on screen"
+			"The watermark says which world event is in your server and how far away it is, from anywhere on the map",
+			"ESP points to the world event, on the edge of the screen when it's out of view. Toggle and color under ESP",
+			"\"Search the map for world events\" can be turned off if it stutters"
 		}
 	}
 }
@@ -196,6 +196,12 @@ return {
 		Schedule = "ReplicatedStorage.Info.Events",
 		State = "ReplicatedStorage.State",
 		Characters = "Workspace.Live",
+		Markers = "Workspace.MapMarkers",
+		-- where the world events with an arena keep it: Kyogai's house and the Dream Realm
+		Arenas = {
+			Vector3.new(12000, 8005, 0),
+			Vector3.new(12090, 9005, 0),
+		},
 	},
 }
 end
@@ -204,13 +210,14 @@ __modules["Features/Alerts/Events"] = function()
 local Config = require("Config")
 local Path = require("Util/Path")
 local Services = require("Util/Services")
+local WorldEvent = require("Features/Alerts/WorldEvent")
 
 local Workspace = Services.Workspace
 local LocalPlayer = Services.Players.LocalPlayer
 
 -- Which event is on, from the same flags the game's own menus read. There are two kinds:
 -- scheduled ones, with a two minute signup shared by every public server and a server of their own,
--- and world events, bosses that turn up at random in this one
+-- and world events, which turn up at random in this one (see WorldEvent)
 local Events = {}
 
 local MODES = {
@@ -218,15 +225,6 @@ local MODES = {
 	{ "ActiveBladeBall", "Temari Ball" },
 	{ "ActiveCTF", "Secure" },
 	{ "ActivePayload", "Convoy" },
-}
-
--- part of the boss's name, and what the game's guide calls its event
-local BOSSES = {
-	{ "Enmu", "Dream Realm" },
-	{ "Lone Warrior", "Lone Warrior" },
-	{ "Swamp", "Swamp Demon portal" },
-	{ "Kyogai", "Kyogai's house" },
-	{ "Drum", "Kyogai's house" },
 }
 
 local schedule
@@ -260,26 +258,6 @@ function Events.running()
 	end
 
 	return nil
-end
-
--- the world event in this server, or nil. Its boss can be too far away to be loaded, and then it
--- has no name
-function Events.world()
-	if not Workspace:GetAttribute("HasWorldEvent") then
-		return nil
-	end
-
-	local characters = Path.find(Config.Alerts.Characters)
-	for _, character in characters and characters:GetChildren() or {} do
-		local name = character:GetAttribute("IsNPC") and character:GetAttribute("NPCName")
-		for _, boss in name and BOSSES or {} do
-			if tostring(name):find(boss[1], 1, true) then
-				return boss[2]
-			end
-		end
-	end
-
-	return "World event"
 end
 
 -- the event you can sign up for right now and whether you already have, or nil
@@ -326,9 +304,9 @@ function Events.status()
 		return name .. (joined and ": joined" or ": join now"), true
 	end
 
-	local world = Events.world()
+	local world = WorldEvent.text()
 	if world then
-		return world .. " on", true
+		return world, true
 	end
 
 	return Events.next() or "no event", false
@@ -337,9 +315,287 @@ end
 return Events
 end
 
+__modules["Features/Alerts/WorldEvent"] = function()
+local Config = require("Config")
+local Path = require("Util/Path")
+local Services = require("Util/Services")
+
+local Workspace = Services.Workspace
+local LocalPlayer = Services.Players.LocalPlayer
+
+local LOOK = 1
+local ARENAS = 2000 -- arenas float far above the map, so anything higher than this is in one
+local STEP = 450 -- a requested spot loads at least 325 studs around it
+local EDGE = 350 -- events turn up a little past the outermost map marker
+local MAX_SPOTS = 90
+local SETTLE = 0.35
+local SWEEPS = 2
+local SWEEP_GAP = 600
+local NEAR = 150
+
+-- part of the model's name and what the game's guide calls the event
+local MODELS = {
+	{ "House", "Kyogai's house" },
+	{ "Enmu", "Dream Realm" },
+	{ "Portal", "Swamp Demon portal" },
+	{ "Swamp", "Swamp Demon portal" },
+}
+
+local BOSSES = {
+	{ "Lone Warrior", "Lone Warrior" },
+	{ "Kyogai", "Kyogai's house" },
+	{ "Drum Demon", "Kyogai's house" },
+	{ "Enmu", "Dream Realm" },
+	{ "Swamp Demon", "Swamp Demon portal" },
+}
+
+-- The world event in this server: a boss that turned up at random, out in the open or in an arena
+-- with a way in on the map. The game only loads what's near you, so to find it the rest of the map
+-- is loaded for a moment, one spot after another.
+local WorldEvent = {
+	settings = {
+		search = true,
+	},
+	-- what shows the event, by name. The map isn't searched for nobody
+	wanted = {},
+}
+
+local events = {}
+local sweeps = 0
+local sweptAt = -math.huge
+local sweeping = false
+
+local function match(kinds, text)
+	for _, kind in kinds do
+		if text:find(kind[1], 1, true) then
+			return kind[2]
+		end
+	end
+
+	return nil
+end
+
+local function myPosition()
+	local character = LocalPlayer.Character
+
+	return character and character:GetPivot().Position
+end
+
+local function children(path)
+	local folder = Path.find(path)
+
+	return folder and folder:GetChildren() or {}
+end
+
+local function isOn()
+	return Workspace:GetAttribute("HasWorldEvent") == true
+end
+
+local function fighting()
+	local tags = LocalPlayer:FindFirstChild("CombatTags")
+
+	return tags ~= nil and #tags:GetChildren() > 0
+end
+
+local function note(name, model)
+	local event = events[name] or { name = name }
+	events[name] = event
+
+	local position = model:GetPivot().Position
+	if position.Y < ARENAS then
+		event.position = position
+		event.target = model
+	end
+end
+
+function WorldEvent.look()
+	if not isOn() then
+		table.clear(events)
+		sweeps = 0
+		sweptAt = -math.huge
+		return
+	end
+
+	for _, character in children(Config.Alerts.Characters) do
+		local boss = character:IsA("Model") and character:GetAttribute("IsNPC") and match(BOSSES, tostring(character:GetAttribute("NPCName")))
+		if boss then
+			note(boss, character)
+		end
+	end
+	-- after the bosses, as the way in is the better place to point at
+	for _, model in Workspace:GetChildren() do
+		local place = model:IsA("Model") and model.Name:find("_Active$") and match(MODELS, model.Name)
+		if place then
+			note(place, model)
+		end
+	end
+
+	-- you're standing where it was and it isn't there
+	local me = myPosition()
+	for name, event in table.clone(events) do
+		if me and event.position and not event.target.Parent and (event.position - me).Magnitude < NEAR then
+			events[name] = nil
+		end
+	end
+end
+
+-- every event known, the closest first, then those whose place isn't known
+function WorldEvent.list()
+	local me = myPosition()
+	local list = {}
+	for _, event in events do
+		if event.position and event.target.Parent then
+			event.position = event.target:GetPivot().Position
+		end
+		event.distance = me and event.position and (event.position - me).Magnitude or math.huge
+		table.insert(list, event)
+	end
+	table.sort(list, function(a, b)
+		if a.distance ~= b.distance then
+			return a.distance < b.distance
+		end
+
+		return a.name < b.name
+	end)
+
+	return list
+end
+
+function WorldEvent.inArena()
+	local me = myPosition()
+
+	return me ~= nil and me.Y >= ARENAS
+end
+
+-- "Kyogai's house: 1640m away", or nil when there is none. The game only says that there is one, so
+-- one that can't be found has no name
+function WorldEvent.text()
+	if not isOn() then
+		return nil
+	end
+
+	local closest = WorldEvent.list()[1]
+	if not closest then
+		return "World event on" .. (sweeping and ", searching" or sweeps > 0 and ", not found" or "")
+	elseif not closest.position or WorldEvent.inArena() then
+		return closest.name .. " on"
+	end
+
+	return string.format("%s: %dm away", closest.name, math.floor(closest.distance + 0.5))
+end
+
+-- where to load so that the whole map has been seen, the closest first
+function WorldEvent.spots()
+	local me = myPosition() or Vector3.zero
+	local low, high
+	for _, marker in children(Config.Alerts.Markers) do
+		local at = marker:GetPivot().Position
+		if at.Y < ARENAS then
+			low = low and Vector3.new(math.min(low.X, at.X), 0, math.min(low.Z, at.Z)) or at
+			high = high and Vector3.new(math.max(high.X, at.X), 0, math.max(high.Z, at.Z)) or at
+		end
+	end
+	if not low then
+		return {}
+	end
+
+	local width, depth = high.X - low.X + EDGE * 2, high.Z - low.Z + EDGE * 2
+	local step = STEP
+	while math.ceil(width / step) * math.ceil(depth / step) > MAX_SPOTS do
+		step += 50
+	end
+
+	local columns, rows = math.ceil(width / step), math.ceil(depth / step)
+	local spots = {}
+	for column = 1, columns do
+		for row = 1, rows do
+			table.insert(spots, Vector3.new(
+				low.X - EDGE + width * (column - 0.5) / columns,
+				15,
+				low.Z - EDGE + depth * (row - 0.5) / rows
+			))
+		end
+	end
+	table.sort(spots, function(a, b)
+		return (a - me).Magnitude < (b - me).Magnitude
+	end)
+
+	return spots
+end
+
+local function searching()
+	if not WorldEvent.settings.search or not isOn() or WorldEvent.inArena() then
+		return false
+	end
+	for _, event in events do
+		if event.position then
+			return false
+		end
+	end
+	for _, wanted in WorldEvent.wanted do
+		if wanted then
+			return true
+		end
+	end
+
+	return false
+end
+
+local function sweep()
+	local spots = WorldEvent.spots()
+	-- an arena says which event it is, long before the way in is found
+	if next(events) == nil then
+		for i, arena in Config.Alerts.Arenas do
+			table.insert(spots, i, arena)
+		end
+	end
+
+	for _, spot in spots do
+		-- loading can stutter a little
+		while fighting() do
+			task.wait(LOOK)
+		end
+		if not searching() then
+			return
+		end
+
+		pcall(function()
+			LocalPlayer:RequestStreamAroundAsync(spot, 2)
+		end)
+		task.wait(SETTLE)
+		WorldEvent.look()
+	end
+
+	sweeps += 1
+	sweptAt = os.clock()
+end
+
+function WorldEvent.start(trove)
+	trove:Spawn(function()
+		while true do
+			local ok, err = pcall(function()
+				WorldEvent.look()
+				if searching() and not fighting() and sweeps < SWEEPS and os.clock() - sweptAt >= SWEEP_GAP then
+					sweeping = true
+					sweep()
+				end
+			end)
+			sweeping = false
+			if not ok then
+				warn("[w_w] world event:", err)
+			end
+			task.wait(LOOK)
+		end
+	end)
+end
+
+return WorldEvent
+end
+
 __modules["Features/Alerts"] = function()
 local Services = require("Util/Services")
 local Events = require("Features/Alerts/Events")
+local WorldEvent = require("Features/Alerts/WorldEvent")
 
 local Players = Services.Players
 local SoundService = Services.SoundService
@@ -526,12 +782,23 @@ function Alerts.build(Tab, ctx)
 
 	Box:AddToggle({
 		Text = "Show events in the watermark",
-		Description = "Lights up when an event can be joined or a world event boss is in your server. Counts down to the next event otherwise.",
+		Description = "Lights up when an event can be joined, or says which world event is in your server and how far away. Counts down to the next event otherwise.",
 		Flag = "AlertWatermark",
 		Default = settings.watermark,
 		Callback = function(value)
 			settings.watermark = value
+			WorldEvent.wanted.watermark = value
 			showStatus()
+		end,
+	})
+
+	Box:AddToggle({
+		Text = "Search the map for world events",
+		Description = "Loads the far parts of the map for a moment to find where one is. Waits until you're out of combat, as it can stutter a little.",
+		Flag = "AlertSearch",
+		Default = WorldEvent.settings.search,
+		Callback = function(value)
+			WorldEvent.settings.search = value
 		end,
 	})
 
@@ -601,6 +868,9 @@ function Alerts.build(Tab, ctx)
 			end
 		end)
 	end)
+
+	WorldEvent.wanted.watermark = settings.watermark
+	WorldEvent.start(trove)
 
 	trove:Spawn(function()
 		Events.load()
@@ -11539,6 +11809,10 @@ local Esp = {
 		npcPicked = {},
 		players = group(true, Color3.fromRGB(150, 200, 60)),
 		npcs = group(false, Color3.fromRGB(230, 200, 90)),
+		events = {
+			enabled = true,
+			color = Color3.fromRGB(200, 120, 255)
+		},
 		colors = {
 			demon = Color3.fromRGB(235, 70, 70),
 			health = Color3.fromRGB(90, 220, 110),
@@ -12226,6 +12500,118 @@ end
 return Esp
 end
 
+__modules["Features/Visuals/EventMarker"] = function()
+local Services = require("Util/Services")
+local Sense = require("Packages/Sense")
+local Esp = require("Features/Visuals/Esp")
+local WorldEvent = require("Features/Alerts/WorldEvent")
+
+local RunService = Services.RunService
+local LocalPlayer = Services.Players.LocalPlayer
+
+local MARGIN = 60
+local RAISE = Vector3.new(0, 8, 0)
+
+-- Points to the world event. It's drawn on the screen and not in the world, so it works for a place
+-- that isn't loaded, and stays on the edge of the screen when that place is out of view.
+local EventMarker = {}
+
+local settings = Esp.settings
+local trove
+local markerTrove
+local gui
+local labels = {}
+
+-- where on the screen a point goes, from what the camera says about it
+function EventMarker.place(point, size)
+	local middle = size / 2
+	local away = Vector2.new(point.X, point.Y) - middle
+	local behind = point.Z <= 0
+	if behind then
+		-- the camera mirrors what's behind it
+		away = -away
+	end
+
+	local room = middle - Vector2.new(MARGIN, MARGIN)
+	local out = math.max(math.abs(away.X) / room.X, math.abs(away.Y) / room.Y)
+	if out > 1 or behind then
+		away = out > 0 and away / out or Vector2.new(0, room.Y)
+	end
+
+	return middle + away
+end
+
+local function labelFor(i)
+	local label = labels[i]
+	if not label then
+		label = Instance.new("TextLabel")
+		label.AnchorPoint = Vector2.new(0.5, 0.5)
+		label.Size = UDim2.fromOffset(200, 40)
+		label.BackgroundTransparency = 1
+		label.FontFace = Sense.Theme.FontBold
+		label.TextStrokeTransparency = 0.4
+		label.Parent = gui
+		labels[i] = label
+	end
+
+	return label
+end
+
+local function draw()
+	local camera = workspace.CurrentCamera
+	if not camera then
+		return
+	end
+
+	local shown = 0
+	-- the place on the map means nothing from inside the arena
+	for _, event in WorldEvent.inArena() and {} or WorldEvent.list() do
+		if event.position then
+			shown += 1
+			local label = labelFor(shown)
+			local spot = EventMarker.place(camera:WorldToViewportPoint(event.position + RAISE), camera.ViewportSize)
+			label.Position = UDim2.fromOffset(math.round(spot.X), math.round(spot.Y))
+			label.Text = string.format("%s\n%dm", event.name, event.distance)
+			label.TextColor3 = settings.events.color
+			label.TextSize = settings.textSize + 1
+			label.Visible = true
+		end
+	end
+	for i = shown + 1, #labels do
+		labels[i].Visible = false
+	end
+end
+
+function EventMarker.refresh()
+	if not trove then
+		return
+	end
+
+	local want = settings.enabled and settings.events.enabled
+	WorldEvent.wanted.esp = want
+	if want and not markerTrove then
+		markerTrove = trove:Extend()
+		gui = markerTrove:Add(Instance.new("ScreenGui"))
+		gui.Name = "w_wEvents"
+		gui.IgnoreGuiInset = true
+		gui.ResetOnSpawn = false
+		gui.Parent = Sense.GuiParent or LocalPlayer:FindFirstChildOfClass("PlayerGui")
+		markerTrove:Connect(RunService.RenderStepped, draw)
+	elseif not want and markerTrove then
+		trove:Remove(markerTrove)
+		markerTrove = nil
+		table.clear(labels)
+	end
+end
+
+function EventMarker.start(parentTrove)
+	trove = parentTrove
+	EventMarker.refresh()
+end
+
+return EventMarker
+end
+
 __modules["Features/Visuals/Preview"] = function()
 local Esp = require("Features/Visuals/Esp")
 local Sense = require("Packages/Sense")
@@ -12530,6 +12916,7 @@ end
 __modules["Features/Visuals"] = function()
 local Esp = require("Features/Visuals/Esp")
 local Draw = require("Features/Visuals/Draw")
+local EventMarker = require("Features/Visuals/EventMarker")
 local Preview = require("Features/Visuals/Preview")
 local LazyDropdown = require("Util/LazyDropdown")
 
@@ -12548,6 +12935,7 @@ local function refresh()
 
 	Esp.refresh()
 	Draw.refresh()
+	EventMarker.refresh()
 	Preview.update()
 end
 
@@ -12728,6 +13116,7 @@ function Visuals.build(Tab, ctx)
 		Callback = function(value)
 			Esp.setEnabled(value)
 			Draw.refresh()
+			EventMarker.refresh()
 			Preview.update()
 		end,
 	}):AddKeybind({
@@ -12759,6 +13148,24 @@ function Visuals.build(Tab, ctx)
 		Step = 1,
 		Callback = function(value)
 			settings.textSize = value
+			refresh()
+		end,
+	})
+
+	Main:AddToggle({
+		Text = "World events",
+		Description = "Points to the world event in your server from any distance, on the edge of the screen when it's behind you.",
+		Flag = "VisualsEvents",
+		Default = settings.events.enabled,
+		Callback = function(value)
+			settings.events.enabled = value
+			refresh()
+		end,
+	}):AddColorPicker({
+		Flag = "VisualsEventsColor",
+		Default = settings.events.color,
+		Callback = function(color)
+			settings.events.color = color
 			refresh()
 		end,
 	})
@@ -12913,6 +13320,7 @@ function Visuals.build(Tab, ctx)
 
 	Esp.start(ctx.trove)
 	Draw.start(ctx.trove, ctx.Window)
+	EventMarker.start(ctx.trove)
 end
 
 function Visuals.status()
@@ -18985,7 +19393,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "a6bbcfe"
+	Id = "c8e5d5e"
 }
 end
 

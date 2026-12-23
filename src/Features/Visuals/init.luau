@@ -1,5 +1,6 @@
 local Esp = require("Features/Visuals/Esp")
 local Draw = require("Features/Visuals/Draw")
+local EventMarker = require("Features/Visuals/EventMarker")
 local Preview = require("Features/Visuals/Preview")
 local LazyDropdown = require("Util/LazyDropdown")
 
@@ -18,6 +19,7 @@ local function refresh()
 
 	Esp.refresh()
 	Draw.refresh()
+	EventMarker.refresh()
 	Preview.update()
 end
 
@@ -198,6 +200,7 @@ function Visuals.build(Tab, ctx)
 		Callback = function(value)
 			Esp.setEnabled(value)
 			Draw.refresh()
+			EventMarker.refresh()
 			Preview.update()
 		end,
 	}):AddKeybind({
@@ -229,6 +232,24 @@ function Visuals.build(Tab, ctx)
 		Step = 1,
 		Callback = function(value)
 			settings.textSize = value
+			refresh()
+		end,
+	})
+
+	Main:AddToggle({
+		Text = "World events",
+		Description = "Points to the world event in your server from any distance, on the edge of the screen when it's behind you.",
+		Flag = "VisualsEvents",
+		Default = settings.events.enabled,
+		Callback = function(value)
+			settings.events.enabled = value
+			refresh()
+		end,
+	}):AddColorPicker({
+		Flag = "VisualsEventsColor",
+		Default = settings.events.color,
+		Callback = function(color)
+			settings.events.color = color
 			refresh()
 		end,
 	})
@@ -383,6 +404,7 @@ function Visuals.build(Tab, ctx)
 
 	Esp.start(ctx.trove)
 	Draw.start(ctx.trove, ctx.Window)
+	EventMarker.start(ctx.trove)
 end
 
 function Visuals.status()

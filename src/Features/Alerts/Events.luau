@@ -1,13 +1,14 @@
 local Config = require("Config")
 local Path = require("Util/Path")
 local Services = require("Util/Services")
+local WorldEvent = require("Features/Alerts/WorldEvent")
 
 local Workspace = Services.Workspace
 local LocalPlayer = Services.Players.LocalPlayer
 
 -- Which event is on, from the same flags the game's own menus read. There are two kinds:
 -- scheduled ones, with a two minute signup shared by every public server and a server of their own,
--- and world events, bosses that turn up at random in this one
+-- and world events, which turn up at random in this one (see WorldEvent)
 local Events = {}
 
 local MODES = {
@@ -15,15 +16,6 @@ local MODES = {
 	{ "ActiveBladeBall", "Temari Ball" },
 	{ "ActiveCTF", "Secure" },
 	{ "ActivePayload", "Convoy" },
-}
-
--- part of the boss's name, and what the game's guide calls its event
-local BOSSES = {
-	{ "Enmu", "Dream Realm" },
-	{ "Lone Warrior", "Lone Warrior" },
-	{ "Swamp", "Swamp Demon portal" },
-	{ "Kyogai", "Kyogai's house" },
-	{ "Drum", "Kyogai's house" },
 }
 
 local schedule
@@ -57,26 +49,6 @@ function Events.running()
 	end
 
 	return nil
-end
-
--- the world event in this server, or nil. Its boss can be too far away to be loaded, and then it
--- has no name
-function Events.world()
-	if not Workspace:GetAttribute("HasWorldEvent") then
-		return nil
-	end
-
-	local characters = Path.find(Config.Alerts.Characters)
-	for _, character in characters and characters:GetChildren() or {} do
-		local name = character:GetAttribute("IsNPC") and character:GetAttribute("NPCName")
-		for _, boss in name and BOSSES or {} do
-			if tostring(name):find(boss[1], 1, true) then
-				return boss[2]
-			end
-		end
-	end
-
-	return "World event"
 end
 
 -- the event you can sign up for right now and whether you already have, or nil
@@ -123,9 +95,9 @@ function Events.status()
 		return name .. (joined and ": joined" or ": join now"), true
 	end
 
-	local world = Events.world()
+	local world = WorldEvent.text()
 	if world then
-		return world .. " on", true
+		return world, true
 	end
 
 	return Events.next() or "no event", false
