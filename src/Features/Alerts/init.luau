@@ -1,6 +1,7 @@
 local Services = require("Util/Services")
 local Events = require("Features/Alerts/Events")
 local HouseDoors = require("Features/Alerts/HouseDoors")
+local Servers = require("Features/Alerts/Servers")
 local WorldEvent = require("Features/Alerts/WorldEvent")
 
 local Players = Services.Players
@@ -26,6 +27,12 @@ local Alerts = {
 		volume = 3,
 	},
 	ring = function() end, -- there is a sound to play once the menu is built
+}
+
+local JOIN = {
+	joining = "Joining a server with one on. If it turns out full, press again for the next.",
+	combat = "Not leaving now: you're in combat or in danger, and leaving could count as a death.",
+	none = "No other server has one right now. You'll hear a sound when one does.",
 }
 
 local DEFAULT_WORDS = "press g, event"
@@ -259,6 +266,20 @@ function Alerts.build(Tab, ctx)
 		end,
 	})
 
+	local Other = Tab:AddGroupbox({ Name = "Other servers", Side = "Right" })
+	local count = Other:AddLabel({ Text = Servers.text(), Wrap = true })
+
+	Other:AddButton({
+		Text = "Join a server with a world event",
+		Callback = function()
+			ctx.notify("World event", JOIN[Servers.join()], 6)
+		end,
+	})
+
+	local function showServers()
+		count:Set(Servers.text())
+	end
+
 	trove:Connect(UserInputService.WindowFocused, function()
 		focused = true
 	end)
@@ -278,11 +299,15 @@ function Alerts.build(Tab, ctx)
 	WorldEvent.wanted.watermark = settings.watermark
 	WorldEvent.start(trove)
 	HouseDoors.start(trove)
+	Servers.start(trove, function()
+		ring()
+		ctx.notify("World event", "Another server just got one. Press the join button to go there.", 10)
+	end)
 
 	trove:Spawn(function()
 		Events.load()
 		while true do
-			for _, look in { showStatus, scan } do
+			for _, look in { showStatus, showServers, scan } do
 				local ok, err = pcall(look)
 				if not ok then
 					warn("[w_w] event alert:", err)

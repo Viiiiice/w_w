@@ -162,6 +162,8 @@ return {
 		Markers = "Workspace.MapMarkers",
 		House = "Workspace.HouseArenaInterior_Active",
 		DoorFile = "w_w/doors.json",
+		Servers = "ReplicatedStorage.EVENTS.ServerLists",
+		CanLeave = "ReplicatedStorage.SharedFunctions.CanExitServer",
 		-- where the world events with an arena keep it: Kyogai's house and the Dream Realm
 		Arenas = {
 			Vector3.new(12000, 8005, 0),
