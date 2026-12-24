@@ -1,4 +1,4 @@
--- w_w v2 build 77a177f, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 0979865, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,13 +23,12 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.8.27",
+		Version = "2.8.28",
 		Date = "2026-12-24",
 		Changes = {
-			"Akaza's dash into a barrage and Sonic's Wing Rush are dashed instead of parried, since a parry doesn't stop them",
-			"Also new since 2.8.25: smashes, demons' guard breaks, Charged Strike and Shadow Strike are always dashed, and never parried while you're stunned",
-			"Other attacks that keep going through well timed parries switch to dash by themselves",
-			"A parry you set by hand stays as you set it"
+			"Attacks that throw something, like the temari's Play Ball, are parried when the ball gets to you instead of at one fixed time",
+			"Auto react notices this by itself after four hits or parries from different distances, and follows how you move while the ball flies",
+			"Reactions shows these as thrown, with the time for near and far"
 		}
 	}
 }
@@ -7363,6 +7362,7 @@ local END_SLACK = 0.1
 local LATE_SLACK = 0.05
 local MAX_AHEAD = 0.3
 local MAX_SPEED = 150
+local WALK = 40 -- faster than this is a dash or a fling, which won't last
 
 local function wasHit(model, start)
 	for _, at in ipairs(Tracker.damagedAt[model] or {}) do
@@ -7616,6 +7616,32 @@ local function fire(w, marker, position, now)
 	return true
 end
 
+-- A thrown attack lands when it gets to you, so that moves along with you
+local function aim(w, position)
+	local mine = rootOf(LocalPlayer.Character)
+	local theirs = rootOf(w.model)
+	if not mine or not theirs then
+		return
+	end
+
+	local flight = w.reaction.flight
+	-- it flies from where they let go of it
+	if not w.from or position < flight.base then
+		w.from = theirs.Position
+	end
+	local offset = mine.Position - w.from
+	local distance = offset.Magnitude
+	local velocity = mine.AssemblyLinearVelocity
+	local away = 0
+	if velocity and distance > 0.1 and velocity.Magnitude < WALK then
+		away = velocity:Dot(offset) / distance
+	end
+
+	local left = flight.base + flight.per * distance - position
+	-- running from it as fast as it flies would never end
+	w.markers[1].t = position + left * w.speed / math.max(w.speed - flight.per * away, w.speed / 4)
+end
+
 local function advance(w, now)
 	local s = Engine.settings
 	if not s.enabled or not w.model.Parent or now > w.deadline or now - w.start > 15 then
@@ -7642,6 +7668,10 @@ local function advance(w, now)
 		w.deadline = math.max(w.deadline, now + (w.markers[#w.markers].t - position) / w.speed + 1)
 	else
 		position = w.position + (now - w.at) * w.speed
+	end
+
+	if w.thrown then
+		aim(w, position)
 	end
 
 	local lead = w.early * w.speed
@@ -7694,8 +7724,12 @@ end
 
 local function watch(model, track, r, elapsed, attempt)
 	local early = Engine.early()
+	local thrown = r.learned and r.flight ~= nil
 	local markers = table.clone(r.markers)
-	for _, marker in r.later or {} do
+	if thrown then
+		markers = { table.clone(r.markers[1]) }
+	end
+	for _, marker in not thrown and r.later or {} do
 		table.insert(markers, marker)
 	end
 	table.sort(markers, function(a, b)
@@ -7710,6 +7744,7 @@ local function watch(model, track, r, elapsed, attempt)
 		attempt = attempt,
 		markers = markers,
 		single = #r.markers == 1,
+		thrown = thrown,
 		elapsed = elapsed,
 		next = 1,
 		start = now,
@@ -7903,8 +7938,12 @@ local function onPlayed(model, track, rawId)
 		group = Sources.groupOf(id),
 		agree = r and r.agree or 0,
 		breaksParry = Sources.breaksParry(id) or r ~= nil and r.breaksParry,
-		markerAt = r and r.markers[1] and r.markers[1].t,
-		lastAt = r and r.markers[#r.markers] and r.markers[#r.markers].t,
+		markerAt = r and (r.flight and Reactions.flightTime(r, distance) or r.markers[1] and r.markers[1].t),
+		lastAt = r
+			and (
+				r.flight and Reactions.flightTime(r, distance + LUNGE)
+				or r.markers[#r.markers] and r.markers[#r.markers].t
+			),
 		-- its time says where the track is only when that isn't real time
 		follows = r ~= nil and not r.realTime
 	}
@@ -7945,7 +7984,7 @@ local function attackers(now, anyFacing)
 				position = nil
 			end
 			if position and Reactions.isStray(p.id, position) then
-				table.insert(strays, p.id)
+				table.insert(strays, { id = p.id, position = position, distance = distance })
 			elseif position then
 				table.insert(found, { pending = p, distance = distance, position = position })
 			end
@@ -8051,8 +8090,8 @@ local function onDamaged()
 
 	local facing, strays = attackers(now, false)
 	if #facing == 0 then
-		for _, id in ipairs(strays) do
-			Reactions.noteStray(id)
+		for _, stray in ipairs(strays) do
+			Reactions.noteStray(stray.id, stray.position, stray.distance)
 		end
 	end
 	local best = closest(withoutPast(facing))
@@ -9365,6 +9404,17 @@ local UP_TO = 0.18
 -- hits of one attack closer together than this share a parry
 local LATER_GAP = 0.25
 local UNMET_TO_DROP = 3
+-- Something thrown lands later the further away you are. Results that sit this close to one line,
+-- from distances this far apart, show that. Of 312 saved attacks only the temari's Play Ball did
+local MAX_POINTS = 12
+local FLIGHT_POINTS = 4
+local FLIGHT_SPREAD = 8
+local FLIGHT_TIME = 0.15
+local FLIGHT_OFF = 0.03
+local FLIGHT_LOST = 0.08
+-- seconds for each stud
+local FLIGHT_FASTEST = 0.01
+local FLIGHT_SLOWEST = 0.1
 local OUTCOMES = { parried = "Parried", blocked = "Blocked", hit = "Hit" }
 local NOT_PRESSED = {
 	ignored = "set to Ignore",
@@ -9414,6 +9464,98 @@ local function estimate(samples)
 end
 
 Reactions.estimate = estimate
+
+-- the line through all points but `skip`, or nil when they don't sit on one
+local function flightLine(points, skip)
+	local count, sumNear, sumT = 0, 0, 0
+	local near, far, first, last = math.huge, -math.huge, math.huge, -math.huge
+	for i, p in ipairs(points) do
+		if i ~= skip then
+			count += 1
+			sumNear += p.near
+			sumT += p.t
+			near, far = math.min(near, p.near), math.max(far, p.near)
+			first, last = math.min(first, p.t), math.max(last, p.t)
+		end
+	end
+	if count < FLIGHT_POINTS or far - near < FLIGHT_SPREAD or last - first < FLIGHT_TIME then
+		return nil
+	end
+
+	local meanNear, meanT = sumNear / count, sumT / count
+	local square, cross = 0, 0
+	for i, p in ipairs(points) do
+		if i ~= skip then
+			square += (p.near - meanNear) ^ 2
+			cross += (p.near - meanNear) * (p.t - meanT)
+		end
+	end
+	local per = cross / square
+	local base = meanT - per * meanNear
+	if per < FLIGHT_FASTEST or per > FLIGHT_SLOWEST or base < 0 then
+		return nil
+	end
+	for i, p in ipairs(points) do
+		if i ~= skip and math.abs(base + per * p.near - p.t) > FLIGHT_OFF then
+			return nil
+		end
+	end
+
+	return { base = base, per = per }
+end
+
+local function findFlight(points)
+	local line = flightLine(points)
+	if line or #points <= FLIGHT_POINTS then
+		return line
+	end
+	-- one of them can have been somebody else's hit
+	for skip = 1, #points do
+		line = flightLine(points, skip)
+		if line then
+			return line
+		end
+	end
+
+	return nil
+end
+
+local function updateFlight(r)
+	local points = r.points or {}
+	local line = r.learned and findFlight(points)
+	if line then
+		r.flight = line
+	elseif r.flight then
+		local fits = 0
+		for _, p in ipairs(points) do
+			if math.abs(r.flight.base + r.flight.per * p.near - p.t) <= FLIGHT_LOST then
+				fits += 1
+			end
+		end
+		if not r.learned or fits < #points / 2 then
+			r.flight = nil
+		end
+	end
+end
+
+-- when and how far away an attack landed
+local function notePoint(r, t, near)
+	if not t or t <= 0 or not near then
+		return
+	end
+
+	r.points = r.points or {}
+	table.insert(r.points, { t = t, near = near })
+	if #r.points > MAX_POINTS then
+		table.remove(r.points, 1)
+	end
+	updateFlight(r)
+end
+
+-- the time a thrown attack lands on someone `distance` studs away
+function Reactions.flightTime(r, distance)
+	return r.flight.base + r.flight.per * distance
+end
 
 local function relearn(r)
 	local t, agree = estimate(r.samples)
@@ -9523,10 +9665,26 @@ local function cleanLater(list)
 	return #kept > 0 and kept or nil
 end
 
+local function cleanPoints(list)
+	local kept = {}
+	for _, p in ipairs(type(list) == "table" and list or {}) do
+		local t, near = type(p) == "table" and tonumber(p.t), type(p) == "table" and tonumber(p.near)
+		if t and near and t > 0 then
+			table.insert(kept, { t = t, near = near })
+		end
+	end
+
+	return #kept > 0 and kept or nil
+end
+
 local function migrate(r)
 	r.later = cleanLater(r.later)
 	r.laterSamples = nil
 	r.history = cleanHistory(r.history)
+	r.points = cleanPoints(r.points or r.history)
+	local flight = type(r.flight) == "table" and r.flight
+	local base, per = flight and tonumber(flight.base), flight and tonumber(flight.per)
+	r.flight = base and per and { base = base, per = per } or nil
 	r.samples = r.samples or {}
 	for i, s in ipairs(r.samples) do
 		r.samples[i] = tonumber(s) or 0
@@ -9564,6 +9722,7 @@ local function migrate(r)
 	else
 		r.swing = nil
 	end
+	updateFlight(r)
 	if #r.markers == 0 then
 		r.suggested = nil
 	end
@@ -9657,6 +9816,7 @@ function Reactions.addMarker(id, t, action)
 	r.learned = false
 	r.agree = nil
 	r.suggested = nil
+	r.flight = nil
 	local marker = { t = math.max(0, t), action = action }
 	table.insert(r.markers, marker)
 	sortMarkers(r)
@@ -9682,6 +9842,7 @@ function Reactions.updateMarker(id, index, fields)
 	r.learned = false
 	r.agree = nil
 	r.suggested = nil
+	r.flight = nil
 	sortMarkers(r)
 	changed(id)
 	return table.find(r.markers, marker)
@@ -9862,6 +10023,10 @@ function Reactions.addBlock(id, hit, used, defaultAction, fix)
 		return
 	end
 	local r = ensure(id)
+	-- it goes by distance, and the saved result has that
+	if r.flight then
+		return r
+	end
 	local marker = nearestMarker(r, hit)
 	local from = marker and marker.t or used
 	-- only ever moves a marker later
@@ -9901,6 +10066,12 @@ function Reactions.confirm(id, hit)
 	end
 	local r = ensure(id)
 	r.through = nil
+	if r.flight then
+		r.landed = r.landed or hit
+		changed(id)
+
+		return
+	end
 	if #r.markers > 1 then
 		return
 	end
@@ -10017,17 +10188,20 @@ function Reactions.isStray(id, hit)
 
 	return r ~= nil
 		and r.landed ~= nil
+		and not r.flight
 		and #r.markers <= 1
 		and hit < r.landed - Config.AutoReact.SampleSpread
 end
 
 -- If that keeps happening with no parry in between, the attack's timing has probably changed
-function Reactions.noteStray(id)
+function Reactions.noteStray(id, t, near)
 	local r = Reactions.get(id)
 	if not r or not r.landed then
 		return
 	end
 
+	-- or it's thrown, and lands sooner from up close
+	notePoint(r, t, near)
 	r.strays = (r.strays or 0) + 1
 	if r.strays >= STRAYS_TO_FORGET then
 		r.landed, r.strays = nil, nil
@@ -10070,6 +10244,7 @@ function Reactions.record(id, entry)
 	while #r.history > MAX_HISTORY do
 		table.remove(r.history, 1)
 	end
+	notePoint(r, entry.t, entry.near)
 	changed(id)
 end
 
@@ -10359,7 +10534,7 @@ function Reactions.hitTime(r)
 end
 
 function Reactions.confirmed(r)
-	if not r.learned or (r.agree or 0) >= Reactions.hitsNeeded then
+	if not r.learned or r.flight or (r.agree or 0) >= Reactions.hitsNeeded then
 		return true
 	end
 	local marker = r.markers[1]
@@ -10420,6 +10595,14 @@ function Reactions.describe(id)
 	end
 	if not r or #r.markers == 0 then
 		return "No reaction set"
+	end
+	if r.learned and r.flight then
+		return string.format(
+			"%s %.2fs at 5 studs, %.2fs at 15 (thrown)",
+			r.markers[1].action,
+			Reactions.flightTime(r, 5),
+			Reactions.flightTime(r, 15)
+		)
 	end
 	local parts = {}
 	for i, m in ipairs(r.markers) do
@@ -20309,7 +20492,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "77a177f"
+	Id = "0979865"
 }
 end
 

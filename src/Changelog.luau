@@ -1,12 +1,11 @@
 return {
 	{
-		Version = "2.8.27",
+		Version = "2.8.28",
 		Date = "2026-12-24",
 		Changes = {
-			"Akaza's dash into a barrage and Sonic's Wing Rush are dashed instead of parried, since a parry doesn't stop them",
-			"Also new since 2.8.25: smashes, demons' guard breaks, Charged Strike and Shadow Strike are always dashed, and never parried while you're stunned",
-			"Other attacks that keep going through well timed parries switch to dash by themselves",
-			"A parry you set by hand stays as you set it"
+			"Attacks that throw something, like the temari's Play Ball, are parried when the ball gets to you instead of at one fixed time",
+			"Auto react notices this by itself after four hits or parries from different distances, and follows how you move while the ball flies",
+			"Reactions shows these as thrown, with the time for near and far"
 		}
 	}
 }

@@ -33,6 +33,17 @@ local UP_TO = 0.18
 -- hits of one attack closer together than this share a parry
 local LATER_GAP = 0.25
 local UNMET_TO_DROP = 3
+-- Something thrown lands later the further away you are. Results that sit this close to one line,
+-- from distances this far apart, show that. Of 312 saved attacks only the temari's Play Ball did
+local MAX_POINTS = 12
+local FLIGHT_POINTS = 4
+local FLIGHT_SPREAD = 8
+local FLIGHT_TIME = 0.15
+local FLIGHT_OFF = 0.03
+local FLIGHT_LOST = 0.08
+-- seconds for each stud
+local FLIGHT_FASTEST = 0.01
+local FLIGHT_SLOWEST = 0.1
 local OUTCOMES = { parried = "Parried", blocked = "Blocked", hit = "Hit" }
 local NOT_PRESSED = {
 	ignored = "set to Ignore",
@@ -82,6 +93,98 @@ local function estimate(samples)
 end
 
 Reactions.estimate = estimate
+
+-- the line through all points but `skip`, or nil when they don't sit on one
+local function flightLine(points, skip)
+	local count, sumNear, sumT = 0, 0, 0
+	local near, far, first, last = math.huge, -math.huge, math.huge, -math.huge
+	for i, p in ipairs(points) do
+		if i ~= skip then
+			count += 1
+			sumNear += p.near
+			sumT += p.t
+			near, far = math.min(near, p.near), math.max(far, p.near)
+			first, last = math.min(first, p.t), math.max(last, p.t)
+		end
+	end
+	if count < FLIGHT_POINTS or far - near < FLIGHT_SPREAD or last - first < FLIGHT_TIME then
+		return nil
+	end
+
+	local meanNear, meanT = sumNear / count, sumT / count
+	local square, cross = 0, 0
+	for i, p in ipairs(points) do
+		if i ~= skip then
+			square += (p.near - meanNear) ^ 2
+			cross += (p.near - meanNear) * (p.t - meanT)
+		end
+	end
+	local per = cross / square
+	local base = meanT - per * meanNear
+	if per < FLIGHT_FASTEST or per > FLIGHT_SLOWEST or base < 0 then
+		return nil
+	end
+	for i, p in ipairs(points) do
+		if i ~= skip and math.abs(base + per * p.near - p.t) > FLIGHT_OFF then
+			return nil
+		end
+	end
+
+	return { base = base, per = per }
+end
+
+local function findFlight(points)
+	local line = flightLine(points)
+	if line or #points <= FLIGHT_POINTS then
+		return line
+	end
+	-- one of them can have been somebody else's hit
+	for skip = 1, #points do
+		line = flightLine(points, skip)
+		if line then
+			return line
+		end
+	end
+
+	return nil
+end
+
+local function updateFlight(r)
+	local points = r.points or {}
+	local line = r.learned and findFlight(points)
+	if line then
+		r.flight = line
+	elseif r.flight then
+		local fits = 0
+		for _, p in ipairs(points) do
+			if math.abs(r.flight.base + r.flight.per * p.near - p.t) <= FLIGHT_LOST then
+				fits += 1
+			end
+		end
+		if not r.learned or fits < #points / 2 then
+			r.flight = nil
+		end
+	end
+end
+
+-- when and how far away an attack landed
+local function notePoint(r, t, near)
+	if not t or t <= 0 or not near then
+		return
+	end
+
+	r.points = r.points or {}
+	table.insert(r.points, { t = t, near = near })
+	if #r.points > MAX_POINTS then
+		table.remove(r.points, 1)
+	end
+	updateFlight(r)
+end
+
+-- the time a thrown attack lands on someone `distance` studs away
+function Reactions.flightTime(r, distance)
+	return r.flight.base + r.flight.per * distance
+end
 
 local function relearn(r)
 	local t, agree = estimate(r.samples)
@@ -191,10 +294,26 @@ local function cleanLater(list)
 	return #kept > 0 and kept or nil
 end
 
+local function cleanPoints(list)
+	local kept = {}
+	for _, p in ipairs(type(list) == "table" and list or {}) do
+		local t, near = type(p) == "table" and tonumber(p.t), type(p) == "table" and tonumber(p.near)
+		if t and near and t > 0 then
+			table.insert(kept, { t = t, near = near })
+		end
+	end
+
+	return #kept > 0 and kept or nil
+end
+
 local function migrate(r)
 	r.later = cleanLater(r.later)
 	r.laterSamples = nil
 	r.history = cleanHistory(r.history)
+	r.points = cleanPoints(r.points or r.history)
+	local flight = type(r.flight) == "table" and r.flight
+	local base, per = flight and tonumber(flight.base), flight and tonumber(flight.per)
+	r.flight = base and per and { base = base, per = per } or nil
 	r.samples = r.samples or {}
 	for i, s in ipairs(r.samples) do
 		r.samples[i] = tonumber(s) or 0
@@ -232,6 +351,7 @@ local function migrate(r)
 	else
 		r.swing = nil
 	end
+	updateFlight(r)
 	if #r.markers == 0 then
 		r.suggested = nil
 	end
@@ -325,6 +445,7 @@ function Reactions.addMarker(id, t, action)
 	r.learned = false
 	r.agree = nil
 	r.suggested = nil
+	r.flight = nil
 	local marker = { t = math.max(0, t), action = action }
 	table.insert(r.markers, marker)
 	sortMarkers(r)
@@ -350,6 +471,7 @@ function Reactions.updateMarker(id, index, fields)
 	r.learned = false
 	r.agree = nil
 	r.suggested = nil
+	r.flight = nil
 	sortMarkers(r)
 	changed(id)
 	return table.find(r.markers, marker)
@@ -530,6 +652,10 @@ function Reactions.addBlock(id, hit, used, defaultAction, fix)
 		return
 	end
 	local r = ensure(id)
+	-- it goes by distance, and the saved result has that
+	if r.flight then
+		return r
+	end
 	local marker = nearestMarker(r, hit)
 	local from = marker and marker.t or used
 	-- only ever moves a marker later
@@ -569,6 +695,12 @@ function Reactions.confirm(id, hit)
 	end
 	local r = ensure(id)
 	r.through = nil
+	if r.flight then
+		r.landed = r.landed or hit
+		changed(id)
+
+		return
+	end
 	if #r.markers > 1 then
 		return
 	end
@@ -685,17 +817,20 @@ function Reactions.isStray(id, hit)
 
 	return r ~= nil
 		and r.landed ~= nil
+		and not r.flight
 		and #r.markers <= 1
 		and hit < r.landed - Config.AutoReact.SampleSpread
 end
 
 -- If that keeps happening with no parry in between, the attack's timing has probably changed
-function Reactions.noteStray(id)
+function Reactions.noteStray(id, t, near)
 	local r = Reactions.get(id)
 	if not r or not r.landed then
 		return
 	end
 
+	-- or it's thrown, and lands sooner from up close
+	notePoint(r, t, near)
 	r.strays = (r.strays or 0) + 1
 	if r.strays >= STRAYS_TO_FORGET then
 		r.landed, r.strays = nil, nil
@@ -738,6 +873,7 @@ function Reactions.record(id, entry)
 	while #r.history > MAX_HISTORY do
 		table.remove(r.history, 1)
 	end
+	notePoint(r, entry.t, entry.near)
 	changed(id)
 end
 
@@ -1027,7 +1163,7 @@ function Reactions.hitTime(r)
 end
 
 function Reactions.confirmed(r)
-	if not r.learned or (r.agree or 0) >= Reactions.hitsNeeded then
+	if not r.learned or r.flight or (r.agree or 0) >= Reactions.hitsNeeded then
 		return true
 	end
 	local marker = r.markers[1]
@@ -1088,6 +1224,14 @@ function Reactions.describe(id)
 	end
 	if not r or #r.markers == 0 then
 		return "No reaction set"
+	end
+	if r.learned and r.flight then
+		return string.format(
+			"%s %.2fs at 5 studs, %.2fs at 15 (thrown)",
+			r.markers[1].action,
+			Reactions.flightTime(r, 5),
+			Reactions.flightTime(r, 15)
+		)
 	end
 	local parts = {}
 	for i, m in ipairs(r.markers) do

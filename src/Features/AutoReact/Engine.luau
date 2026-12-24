@@ -387,6 +387,7 @@ local END_SLACK = 0.1
 local LATE_SLACK = 0.05
 local MAX_AHEAD = 0.3
 local MAX_SPEED = 150
+local WALK = 40 -- faster than this is a dash or a fling, which won't last
 
 local function wasHit(model, start)
 	for _, at in ipairs(Tracker.damagedAt[model] or {}) do
@@ -640,6 +641,32 @@ local function fire(w, marker, position, now)
 	return true
 end
 
+-- A thrown attack lands when it gets to you, so that moves along with you
+local function aim(w, position)
+	local mine = rootOf(LocalPlayer.Character)
+	local theirs = rootOf(w.model)
+	if not mine or not theirs then
+		return
+	end
+
+	local flight = w.reaction.flight
+	-- it flies from where they let go of it
+	if not w.from or position < flight.base then
+		w.from = theirs.Position
+	end
+	local offset = mine.Position - w.from
+	local distance = offset.Magnitude
+	local velocity = mine.AssemblyLinearVelocity
+	local away = 0
+	if velocity and distance > 0.1 and velocity.Magnitude < WALK then
+		away = velocity:Dot(offset) / distance
+	end
+
+	local left = flight.base + flight.per * distance - position
+	-- running from it as fast as it flies would never end
+	w.markers[1].t = position + left * w.speed / math.max(w.speed - flight.per * away, w.speed / 4)
+end
+
 local function advance(w, now)
 	local s = Engine.settings
 	if not s.enabled or not w.model.Parent or now > w.deadline or now - w.start > 15 then
@@ -666,6 +693,10 @@ local function advance(w, now)
 		w.deadline = math.max(w.deadline, now + (w.markers[#w.markers].t - position) / w.speed + 1)
 	else
 		position = w.position + (now - w.at) * w.speed
+	end
+
+	if w.thrown then
+		aim(w, position)
 	end
 
 	local lead = w.early * w.speed
@@ -718,8 +749,12 @@ end
 
 local function watch(model, track, r, elapsed, attempt)
 	local early = Engine.early()
+	local thrown = r.learned and r.flight ~= nil
 	local markers = table.clone(r.markers)
-	for _, marker in r.later or {} do
+	if thrown then
+		markers = { table.clone(r.markers[1]) }
+	end
+	for _, marker in not thrown and r.later or {} do
 		table.insert(markers, marker)
 	end
 	table.sort(markers, function(a, b)
@@ -734,6 +769,7 @@ local function watch(model, track, r, elapsed, attempt)
 		attempt = attempt,
 		markers = markers,
 		single = #r.markers == 1,
+		thrown = thrown,
 		elapsed = elapsed,
 		next = 1,
 		start = now,
@@ -927,8 +963,12 @@ local function onPlayed(model, track, rawId)
 		group = Sources.groupOf(id),
 		agree = r and r.agree or 0,
 		breaksParry = Sources.breaksParry(id) or r ~= nil and r.breaksParry,
-		markerAt = r and r.markers[1] and r.markers[1].t,
-		lastAt = r and r.markers[#r.markers] and r.markers[#r.markers].t,
+		markerAt = r and (r.flight and Reactions.flightTime(r, distance) or r.markers[1] and r.markers[1].t),
+		lastAt = r
+			and (
+				r.flight and Reactions.flightTime(r, distance + LUNGE)
+				or r.markers[#r.markers] and r.markers[#r.markers].t
+			),
 		-- its time says where the track is only when that isn't real time
 		follows = r ~= nil and not r.realTime
 	}
@@ -969,7 +1009,7 @@ local function attackers(now, anyFacing)
 				position = nil
 			end
 			if position and Reactions.isStray(p.id, position) then
-				table.insert(strays, p.id)
+				table.insert(strays, { id = p.id, position = position, distance = distance })
 			elseif position then
 				table.insert(found, { pending = p, distance = distance, position = position })
 			end
@@ -1075,8 +1115,8 @@ local function onDamaged()
 
 	local facing, strays = attackers(now, false)
 	if #facing == 0 then
-		for _, id in ipairs(strays) do
-			Reactions.noteStray(id)
+		for _, stray in ipairs(strays) do
+			Reactions.noteStray(stray.id, stray.position, stray.distance)
 		end
 	end
 	local best = closest(withoutPast(facing))
