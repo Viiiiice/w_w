@@ -116,13 +116,18 @@ return {
 			},
 		},
 		BreaksParry = "through block and parry",
-		-- these can't be parried either, by animation name. The game doesn't say so in its move data
+		-- parrying these doesn't stop them either, by animation name, with its folder where the name
+		-- alone could be anything. The game doesn't say so in its move data
 		Unparryable = {
 			"SwingHeavy",
 			"Smash",
 			"Smash Flipped",
 			"LeapSmash",
 			"Shadow Strike",
+			"AkazaBarrage",
+			"AkazaBarrageNew / Startup",
+			"AkazaBarrageNew / Barrage",
+			"WingRushStartUp",
 		},
 		HitboxPadding = 2,
 		HitboxViewRange = 250,

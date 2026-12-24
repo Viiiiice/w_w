@@ -49,8 +49,16 @@ local function isNpcAttack(name)
 	return true
 end
 
-local function cantParry(name)
-	return table.find(Config.AutoReact.Unparryable, name) ~= nil or GameMoves.breaksParry(name)
+local function fullName(anim)
+	return anim.Parent.Name .. " / " .. anim.Name
+end
+
+local function cantParry(anim)
+	local list = Config.AutoReact.Unparryable
+
+	return table.find(list, anim.Name) ~= nil
+		or table.find(list, fullName(anim)) ~= nil
+		or GameMoves.breaksParry(anim.Name)
 end
 
 local function put(anim, group, isParry)
@@ -67,7 +75,7 @@ local function put(anim, group, isParry)
 		if isParry then
 			parries[id] = true
 		end
-		if cantParry(anim.Name) then
+		if cantParry(anim) then
 			breaks[id] = true
 		elseif anim.Name:find("^Swing") then
 			swings[id] = true
@@ -92,10 +100,6 @@ local function readFolder(root, name, classify)
 			end
 		end
 	end
-end
-
-local function fullName(anim)
-	return anim.Parent.Name .. " / " .. anim.Name
 end
 
 function Sources.load()
