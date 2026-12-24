@@ -1,4 +1,4 @@
--- w_w v2 build ea08654, bundled by build.py. Edit src/ instead.
+-- w_w v2 build f0d2205, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,12 +23,13 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.8.25",
-		Date = "2026-12-23",
+		Version = "2.8.26",
+		Date = "2026-12-24",
 		Changes = {
-			"Auto react learns attacks that hit more than once in one animation, like the Hand Demon's, and parries every hit",
-			"It picks up the extra hit after two that land at the same moment, whether they hurt you or you parried them yourself",
-			"Swings of big bosses count as reaching further, so they aren't skipped as too far away"
+			"Auto react no longer parries attacks that can't be parried. Smashes, demons' guard breaks, Charged Strike and Shadow Strike are always dashed",
+			"If you're too stunned to dash one, nothing is pressed. It used to parry instead",
+			"Other attacks that keep going through a well timed parry and were never parried, like Charge Roar, switch to dash by themselves",
+			"A parry you set on one by hand stays as you set it"
 		}
 	}
 }
@@ -149,9 +150,18 @@ return {
 			Dodge = {
 				"heavy",
 				"grab",
+				"smash",
 			},
 		},
 		BreaksParry = "through block and parry",
+		-- these can't be parried either, by animation name. The game doesn't say so in its move data
+		Unparryable = {
+			"SwingHeavy",
+			"Smash",
+			"Smash Flipped",
+			"LeapSmash",
+			"Shadow Strike",
+		},
 		HitboxPadding = 2,
 		HitboxViewRange = 250,
 		HitboxViewTransparency = 0.6,
@@ -7554,10 +7564,6 @@ local function fire(w, marker, position, now)
 	if ok and action == "Dash" then
 		reason = Ready.noDash(LocalPlayer.Character)
 		ok = not reason
-		-- blocking it costs less than taking it
-		if reason == "stun" then
-			action, ok = "Parry", true
-		end
 	end
 	if ok and action == "Parry" and covered(w, marker, position, now) then
 		attempt.reason = nil
@@ -7840,6 +7846,9 @@ local function onPlayed(model, track, rawId)
 	end
 
 	local ignored = Reactions.isIgnored(id)
+	if Sources.breaksParry(id) then
+		Reactions.neverParry(id)
+	end
 	local r = Engine.reactionFor(id)
 	local distance = distanceTo(model)
 	if not ignored and distance <= HitboxView.range then
@@ -7888,7 +7897,7 @@ local function onPlayed(model, track, rawId)
 		range = limit,
 		group = Sources.groupOf(id),
 		agree = r and r.agree or 0,
-		breaksParry = r and r.breaksParry,
+		breaksParry = Sources.breaksParry(id) or r ~= nil and r.breaksParry,
 		markerAt = r and r.markers[1] and r.markers[1].t,
 		lastAt = r and r.markers[#r.markers] and r.markers[#r.markers].t,
 		-- its time says where the track is only when that isn't real time
@@ -7978,6 +7987,7 @@ local function record(attempt, kind, position, waited)
 		near = rounded(distanceTo(attempt.model)),
 		ping = math.floor(Engine.ping() * 1000 + 0.5),
 		why = not waited and attempt.reason or nil,
+		dash = waited and attempt.action == "Dash" or nil,
 	})
 end
 
@@ -8010,6 +8020,22 @@ local function learnLater(p, position)
 		local r = Reactions.addLater(p.id, position)
 		if r then
 			Engine.Learned:Fire(p.id, r)
+		end
+	end
+end
+
+-- an attack that parries never stop is dashed from now on
+local function giveUpParry(id)
+	-- until the game's animations are known, it could be a normal swing
+	return Sources.groupOf(id) ~= nil and not Sources.isSwing(id) and Reactions.giveUpParry(id)
+end
+
+local function dashUnparryable()
+	for id in table.clone(Reactions.data) do
+		if Sources.breaksParry(id) then
+			Reactions.neverParry(id)
+		else
+			giveUpParry(id)
 		end
 	end
 end
@@ -8059,6 +8085,13 @@ local function onDamaged()
 		if learn and not moved then
 			Engine.Learned:Fire(p.id, r)
 		end
+	end
+
+	if (learn or fix) and canLearn and p.action == "Parry" and giveUpParry(p.id) then
+		Engine.lastMiss = p.id
+		Engine.Switched:Fire(p.id)
+
+		return
 	end
 
 	if moved then
@@ -8184,7 +8217,7 @@ function Engine.judged(kind)
 		and attempt.track.IsPlaying
 		and LocalPlayer.Character
 		and LocalPlayer.Character:FindFirstChild("Parry") ~= nil
-	if through and Reactions.wentThrough(attempt.id) then
+	if through and Reactions.wentThrough(attempt.id) or learns and giveUpParry(attempt.id) then
 		Engine.lastMiss = attempt.id
 		Engine.Switched:Fire(attempt.id)
 	elseif moved then
@@ -8229,6 +8262,7 @@ function Engine.start(trove)
 	GameMoves.load()
 	Sources.load()
 	Rules.load()
+	dashUnparryable()
 
 	watchTrove = trove:Extend()
 	trove:Connect(Tracker.Played, onPlayed)
@@ -8301,8 +8335,10 @@ local function isMove(name)
 	return type(move) == "table" and typeof(move.Hitbox) == "Vector3"
 end
 
-local function breaksParry(move)
-	local text = type(move.Description) == "string" and move.Description:lower() or ""
+-- whether the game's own text for a move says it can't be parried
+function GameMoves.breaksParry(name)
+	local move = moves and moves[name]
+	local text = type(move) == "table" and type(move.Description) == "string" and move.Description:lower() or ""
 
 	return text:find(Config.AutoReact.BreaksParry, 1, true) ~= nil
 end
@@ -8399,7 +8435,7 @@ function GameMoves.reaction(id)
 	local size = math.max(move.Hitbox.X, move.Hitbox.Y, move.Hitbox.Z) * scale
 	local t = tonumber(move.Windup) or 0.3
 	local back = size * math.max(0, GameMoves.forward - setback)
-	local unparryable = breaksParry(move)
+	local unparryable = GameMoves.breaksParry(entry.name)
 	r = {
 		name = entry.weapon and (entry.weapon .. " / " .. entry.name) or entry.name,
 		game = true,
@@ -8745,6 +8781,9 @@ local REASONS = {
 	end,
 	cooldown = function()
 		return "Your last parry met nothing, so parry was still on cooldown."
+	end,
+	stun = function()
+		return "This one can't be parried, and the game won't let you dash while you're stunned."
 	end,
 	disabled = function()
 		return "The game wouldn't let you act at that moment."
@@ -9314,6 +9353,10 @@ local STRAYS_TO_FORGET = 3
 local MAX_HISTORY = 8
 local PARRIES_TO_AGREE = 2
 local BLOCKS_TO_DASH = 2
+local FAILS_TO_DASH = 3
+-- how long after a press, on top of your ping, its parry is certain to be up
+local UP_FROM = 0.03
+local UP_TO = 0.18
 -- hits of one attack closer together than this share a parry
 local LATER_GAP = 0.25
 local UNMET_TO_DROP = 3
@@ -9335,6 +9378,7 @@ local NOT_PRESSED = {
 	skill = "you were using a skill",
 	swinging = "you were mid swing",
 	cooldown = "parry was on cooldown",
+	stun = "you were stunned",
 	disabled = "you couldn't act",
 }
 
@@ -9453,6 +9497,7 @@ local function cleanHistory(list)
 				ping = tonumber(e.ping),
 				why = NOT_PRESSED[e.why] and e.why or nil,
 				old = e.old == true or nil,
+				dash = e.dash == true or nil,
 			})
 		end
 	end
@@ -9889,6 +9934,61 @@ function Reactions.wentThrough(id)
 	return switched
 end
 
+-- Whether parries that were up in time keep failing to stop it, and none ever has
+local function neverParried(r)
+	if r.landed then
+		return false
+	end
+
+	local fails = 0
+	for _, e in ipairs(r.history or {}) do
+		local after = e.ms and e.ping and (e.ms - e.ping) / 1000
+		if e.kind == "parried" and not e.old then
+			return false
+		elseif after and not e.old and not e.dash and after >= UP_FROM and after <= UP_TO then
+			fails += 1
+		end
+	end
+
+	return fails >= FAILS_TO_DASH
+end
+
+-- the same, going by the saved results. Returns whether it has just been switched
+function Reactions.giveUpParry(id)
+	local r = Reactions.get(id)
+	local marker = r and r.learned and r.markers[1]
+	if not marker or marker.action ~= "Parry" or r.dashFailed or not neverParried(r) then
+		return false
+	end
+
+	marker.action = "Dash"
+	r.through = r.through or 1
+	changed(id)
+
+	return true
+end
+
+-- for an attack known to go through parries, unless you set its marker yourself
+function Reactions.neverParry(id)
+	local r = Reactions.get(id)
+	if not r or not (r.learned or r.suggested) then
+		return
+	end
+
+	-- a dash that fails wouldn't make it one to parry
+	r.through = nil
+	local switched = false
+	for _, marker in ipairs(r.markers) do
+		if marker.action ~= "Dash" then
+			marker.action = "Dash"
+			switched = true
+		end
+	end
+	if switched then
+		changed(id)
+	end
+end
+
 function Reactions.dashHit(id)
 	local r = Reactions.get(id)
 	if not r or not r.learned or not r.through or #r.markers == 0 then
@@ -9987,7 +10087,7 @@ function Reactions.resultDetail(e, r)
 	local parts = {}
 	if e.ms then
 		local ping = e.ping and string.format(" (ping %d ms)", e.ping) or ""
-		table.insert(parts, string.format("Parry pressed %d ms before%s.", e.ms, ping))
+		table.insert(parts, string.format("%s pressed %d ms before%s.", e.dash and "Dash" or "Parry", e.ms, ping))
 	else
 		local why = NOT_PRESSED[e.why]
 		table.insert(parts, why and string.format("Nothing was pressed (%s).", why) or "Nothing was pressed.")
@@ -10760,7 +10860,7 @@ local BUSY = {
 	{ "PauseCharacter", "disabled" },
 }
 
--- a dash is refused in these, but a parry still starts while you're stunned
+-- a dash is refused in these. A parry still starts while you're stunned
 local NO_DASH = {
 	{ "Stun", "stun" },
 	{ "UsingSkill", "skill" },
@@ -10982,6 +11082,8 @@ local Sources = {
 local groups = {}
 local families = {}
 local parries = {}
+local swings = {}
+local breaks = {}
 
 local function isNpcAttack(name)
 	for _, pattern in NPC_MOVEMENT do
@@ -10991,6 +11093,10 @@ local function isNpcAttack(name)
 	end
 
 	return true
+end
+
+local function cantParry(name)
+	return table.find(Config.AutoReact.Unparryable, name) ~= nil or GameMoves.breaksParry(name)
 end
 
 local function put(anim, group, isParry)
@@ -11006,6 +11112,11 @@ local function put(anim, group, isParry)
 		end
 		if isParry then
 			parries[id] = true
+		end
+		if cantParry(anim.Name) then
+			breaks[id] = true
+		elseif anim.Name:find("^Swing") then
+			swings[id] = true
 		end
 	end
 end
@@ -11083,6 +11194,16 @@ end
 
 function Sources.isParry(id)
 	return parries[id] == true
+end
+
+-- a guard break, smash or other attack that goes through parries
+function Sources.breaksParry(id)
+	return breaks[id] == true
+end
+
+-- a normal swing, which can always be parried
+function Sources.isSwing(id)
+	return swings[id] == true
 end
 
 function Sources.allowed(id, picked)
@@ -11800,7 +11921,7 @@ local function watchMisses(ctx)
 	ctx.trove:Connect(Engine.Switched, function(id)
 		ctx.notify(
 			"Dashing " .. nameOf(id),
-			"It went through your parry twice, so w_w dashes it from now on. You can change that in Reactions.",
+			"It keeps going through your parry, so w_w dashes it from now on. You can change that in Reactions.",
 			MISS_TIME
 		)
 	end)
@@ -20179,7 +20300,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "ea08654"
+	Id = "f0d2205"
 }
 end
 

@@ -32,8 +32,10 @@ local function isMove(name)
 	return type(move) == "table" and typeof(move.Hitbox) == "Vector3"
 end
 
-local function breaksParry(move)
-	local text = type(move.Description) == "string" and move.Description:lower() or ""
+-- whether the game's own text for a move says it can't be parried
+function GameMoves.breaksParry(name)
+	local move = moves and moves[name]
+	local text = type(move) == "table" and type(move.Description) == "string" and move.Description:lower() or ""
 
 	return text:find(Config.AutoReact.BreaksParry, 1, true) ~= nil
 end
@@ -130,7 +132,7 @@ function GameMoves.reaction(id)
 	local size = math.max(move.Hitbox.X, move.Hitbox.Y, move.Hitbox.Z) * scale
 	local t = tonumber(move.Windup) or 0.3
 	local back = size * math.max(0, GameMoves.forward - setback)
-	local unparryable = breaksParry(move)
+	local unparryable = GameMoves.breaksParry(entry.name)
 	r = {
 		name = entry.weapon and (entry.weapon .. " / " .. entry.name) or entry.name,
 		game = true,

@@ -112,9 +112,18 @@ return {
 			Dodge = {
 				"heavy",
 				"grab",
+				"smash",
 			},
 		},
 		BreaksParry = "through block and parry",
+		-- these can't be parried either, by animation name. The game doesn't say so in its move data
+		Unparryable = {
+			"SwingHeavy",
+			"Smash",
+			"Smash Flipped",
+			"LeapSmash",
+			"Shadow Strike",
+		},
 		HitboxPadding = 2,
 		HitboxViewRange = 250,
 		HitboxViewTransparency = 0.6,

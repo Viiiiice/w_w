@@ -593,10 +593,6 @@ local function fire(w, marker, position, now)
 	if ok and action == "Dash" then
 		reason = Ready.noDash(LocalPlayer.Character)
 		ok = not reason
-		-- blocking it costs less than taking it
-		if reason == "stun" then
-			action, ok = "Parry", true
-		end
 	end
 	if ok and action == "Parry" and covered(w, marker, position, now) then
 		attempt.reason = nil
@@ -879,6 +875,9 @@ local function onPlayed(model, track, rawId)
 	end
 
 	local ignored = Reactions.isIgnored(id)
+	if Sources.breaksParry(id) then
+		Reactions.neverParry(id)
+	end
 	local r = Engine.reactionFor(id)
 	local distance = distanceTo(model)
 	if not ignored and distance <= HitboxView.range then
@@ -927,7 +926,7 @@ local function onPlayed(model, track, rawId)
 		range = limit,
 		group = Sources.groupOf(id),
 		agree = r and r.agree or 0,
-		breaksParry = r and r.breaksParry,
+		breaksParry = Sources.breaksParry(id) or r ~= nil and r.breaksParry,
 		markerAt = r and r.markers[1] and r.markers[1].t,
 		lastAt = r and r.markers[#r.markers] and r.markers[#r.markers].t,
 		-- its time says where the track is only when that isn't real time
@@ -1017,6 +1016,7 @@ local function record(attempt, kind, position, waited)
 		near = rounded(distanceTo(attempt.model)),
 		ping = math.floor(Engine.ping() * 1000 + 0.5),
 		why = not waited and attempt.reason or nil,
+		dash = waited and attempt.action == "Dash" or nil,
 	})
 end
 
@@ -1049,6 +1049,22 @@ local function learnLater(p, position)
 		local r = Reactions.addLater(p.id, position)
 		if r then
 			Engine.Learned:Fire(p.id, r)
+		end
+	end
+end
+
+-- an attack that parries never stop is dashed from now on
+local function giveUpParry(id)
+	-- until the game's animations are known, it could be a normal swing
+	return Sources.groupOf(id) ~= nil and not Sources.isSwing(id) and Reactions.giveUpParry(id)
+end
+
+local function dashUnparryable()
+	for id in table.clone(Reactions.data) do
+		if Sources.breaksParry(id) then
+			Reactions.neverParry(id)
+		else
+			giveUpParry(id)
 		end
 	end
 end
@@ -1098,6 +1114,13 @@ local function onDamaged()
 		if learn and not moved then
 			Engine.Learned:Fire(p.id, r)
 		end
+	end
+
+	if (learn or fix) and canLearn and p.action == "Parry" and giveUpParry(p.id) then
+		Engine.lastMiss = p.id
+		Engine.Switched:Fire(p.id)
+
+		return
 	end
 
 	if moved then
@@ -1223,7 +1246,7 @@ function Engine.judged(kind)
 		and attempt.track.IsPlaying
 		and LocalPlayer.Character
 		and LocalPlayer.Character:FindFirstChild("Parry") ~= nil
-	if through and Reactions.wentThrough(attempt.id) then
+	if through and Reactions.wentThrough(attempt.id) or learns and giveUpParry(attempt.id) then
 		Engine.lastMiss = attempt.id
 		Engine.Switched:Fire(attempt.id)
 	elseif moved then
@@ -1268,6 +1291,7 @@ function Engine.start(trove)
 	GameMoves.load()
 	Sources.load()
 	Rules.load()
+	dashUnparryable()
 
 	watchTrove = trove:Extend()
 	trove:Connect(Tracker.Played, onPlayed)

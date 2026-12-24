@@ -26,6 +26,10 @@ local STRAYS_TO_FORGET = 3
 local MAX_HISTORY = 8
 local PARRIES_TO_AGREE = 2
 local BLOCKS_TO_DASH = 2
+local FAILS_TO_DASH = 3
+-- how long after a press, on top of your ping, its parry is certain to be up
+local UP_FROM = 0.03
+local UP_TO = 0.18
 -- hits of one attack closer together than this share a parry
 local LATER_GAP = 0.25
 local UNMET_TO_DROP = 3
@@ -47,6 +51,7 @@ local NOT_PRESSED = {
 	skill = "you were using a skill",
 	swinging = "you were mid swing",
 	cooldown = "parry was on cooldown",
+	stun = "you were stunned",
 	disabled = "you couldn't act",
 }
 
@@ -165,6 +170,7 @@ local function cleanHistory(list)
 				ping = tonumber(e.ping),
 				why = NOT_PRESSED[e.why] and e.why or nil,
 				old = e.old == true or nil,
+				dash = e.dash == true or nil,
 			})
 		end
 	end
@@ -601,6 +607,61 @@ function Reactions.wentThrough(id)
 	return switched
 end
 
+-- Whether parries that were up in time keep failing to stop it, and none ever has
+local function neverParried(r)
+	if r.landed then
+		return false
+	end
+
+	local fails = 0
+	for _, e in ipairs(r.history or {}) do
+		local after = e.ms and e.ping and (e.ms - e.ping) / 1000
+		if e.kind == "parried" and not e.old then
+			return false
+		elseif after and not e.old and not e.dash and after >= UP_FROM and after <= UP_TO then
+			fails += 1
+		end
+	end
+
+	return fails >= FAILS_TO_DASH
+end
+
+-- the same, going by the saved results. Returns whether it has just been switched
+function Reactions.giveUpParry(id)
+	local r = Reactions.get(id)
+	local marker = r and r.learned and r.markers[1]
+	if not marker or marker.action ~= "Parry" or r.dashFailed or not neverParried(r) then
+		return false
+	end
+
+	marker.action = "Dash"
+	r.through = r.through or 1
+	changed(id)
+
+	return true
+end
+
+-- for an attack known to go through parries, unless you set its marker yourself
+function Reactions.neverParry(id)
+	local r = Reactions.get(id)
+	if not r or not (r.learned or r.suggested) then
+		return
+	end
+
+	-- a dash that fails wouldn't make it one to parry
+	r.through = nil
+	local switched = false
+	for _, marker in ipairs(r.markers) do
+		if marker.action ~= "Dash" then
+			marker.action = "Dash"
+			switched = true
+		end
+	end
+	if switched then
+		changed(id)
+	end
+end
+
 function Reactions.dashHit(id)
 	local r = Reactions.get(id)
 	if not r or not r.learned or not r.through or #r.markers == 0 then
@@ -699,7 +760,7 @@ function Reactions.resultDetail(e, r)
 	local parts = {}
 	if e.ms then
 		local ping = e.ping and string.format(" (ping %d ms)", e.ping) or ""
-		table.insert(parts, string.format("Parry pressed %d ms before%s.", e.ms, ping))
+		table.insert(parts, string.format("%s pressed %d ms before%s.", e.dash and "Dash" or "Parry", e.ms, ping))
 	else
 		local why = NOT_PRESSED[e.why]
 		table.insert(parts, why and string.format("Nothing was pressed (%s).", why) or "Nothing was pressed.")

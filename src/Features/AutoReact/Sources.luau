@@ -36,6 +36,8 @@ local Sources = {
 local groups = {}
 local families = {}
 local parries = {}
+local swings = {}
+local breaks = {}
 
 local function isNpcAttack(name)
 	for _, pattern in NPC_MOVEMENT do
@@ -45,6 +47,10 @@ local function isNpcAttack(name)
 	end
 
 	return true
+end
+
+local function cantParry(name)
+	return table.find(Config.AutoReact.Unparryable, name) ~= nil or GameMoves.breaksParry(name)
 end
 
 local function put(anim, group, isParry)
@@ -60,6 +66,11 @@ local function put(anim, group, isParry)
 		end
 		if isParry then
 			parries[id] = true
+		end
+		if cantParry(anim.Name) then
+			breaks[id] = true
+		elseif anim.Name:find("^Swing") then
+			swings[id] = true
 		end
 	end
 end
@@ -137,6 +148,16 @@ end
 
 function Sources.isParry(id)
 	return parries[id] == true
+end
+
+-- a guard break, smash or other attack that goes through parries
+function Sources.breaksParry(id)
+	return breaks[id] == true
+end
+
+-- a normal swing, which can always be parried
+function Sources.isSwing(id)
+	return swings[id] == true
 end
 
 function Sources.allowed(id, picked)

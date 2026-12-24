@@ -59,6 +59,9 @@ local REASONS = {
 	cooldown = function()
 		return "Your last parry met nothing, so parry was still on cooldown."
 	end,
+	stun = function()
+		return "This one can't be parried, and the game won't let you dash while you're stunned."
+	end,
 	disabled = function()
 		return "The game wouldn't let you act at that moment."
 	end

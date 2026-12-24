@@ -528,7 +528,7 @@ local function watchMisses(ctx)
 	ctx.trove:Connect(Engine.Switched, function(id)
 		ctx.notify(
 			"Dashing " .. nameOf(id),
-			"It went through your parry twice, so w_w dashes it from now on. You can change that in Reactions.",
+			"It keeps going through your parry, so w_w dashes it from now on. You can change that in Reactions.",
 			MISS_TIME
 		)
 	end)

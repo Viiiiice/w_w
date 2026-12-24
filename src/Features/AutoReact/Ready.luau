@@ -21,7 +21,7 @@ local BUSY = {
 	{ "PauseCharacter", "disabled" },
 }
 
--- a dash is refused in these, but a parry still starts while you're stunned
+-- a dash is refused in these. A parry still starts while you're stunned
 local NO_DASH = {
 	{ "Stun", "stun" },
 	{ "UsingSkill", "skill" },
