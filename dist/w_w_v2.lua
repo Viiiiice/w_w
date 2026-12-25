@@ -1,4 +1,4 @@
--- w_w v2 build 0979865, bundled by build.py. Edit src/ instead.
+-- w_w v2 build 23c02ee, bundled by build.py. Edit src/ instead.
 local __load, __modules, __cache = require, {}, {}
 local function require(name)
 	if typeof(name) ~= "string" then
@@ -23,12 +23,11 @@ end
 __modules["Changelog"] = function()
 return {
 	{
-		Version = "2.8.28",
-		Date = "2026-12-24",
+		Version = "2.8.29",
+		Date = "2026-12-25",
 		Changes = {
-			"Attacks that throw something, like the temari's Play Ball, are parried when the ball gets to you instead of at one fixed time",
-			"Auto react notices this by itself after four hits or parries from different distances, and follows how you move while the ball flies",
-			"Reactions shows these as thrown, with the time for near and far"
+			"The wait after a parry that hits nothing now comes from your own missed parries, so it's right with and without Unrelenting",
+			"Without Unrelenting, auto react no longer parries again too early and gets ignored by the game"
 		}
 	}
 }
@@ -11037,7 +11036,13 @@ local LONGEST_SWING = 1
 -- a feint counts for about this long once the game opens it, 0.19 s into a katana swing
 local FEINT_OPEN = 0.16
 local FEINT_DELAY = 0.19
-local COOLDOWN = 0.97
+-- how long a parry that met nothing keeps you blocking. The Unrelenting perk makes it about 0.78 s,
+-- so it's measured on your own. One that's cut short or held down says nothing about it
+local MISS_TIME = 0.9
+local MISS_SHORTEST = 0.65
+local MISS_LONGEST = 1
+-- the game takes the next parry this long after that
+local RECOVERY = 0.19
 -- a parry that stops something is over sooner than this, and has no cooldown
 local WORKED = 0.3
 
@@ -11066,6 +11071,8 @@ local OTHER_STATES = {
 	S = true,
 }
 
+-- your last three, as lag can stretch or shorten one
+local misses = {}
 local blockedAt = 0
 local readyAt = 0
 local swing
@@ -11074,6 +11081,13 @@ local attacking
 local feintAt
 local feintDelay = FEINT_DELAY
 
+local function missTime()
+	local sorted = table.clone(misses)
+	table.sort(sorted)
+
+	return sorted[math.ceil(#sorted / 2)] or MISS_TIME
+end
+
 function Ready.watch(trove, character)
 	readyAt = 0
 	swing, attacking, feintAt = nil, nil, nil
@@ -11081,7 +11095,7 @@ function Ready.watch(trove, character)
 	trove:Connect(character.ChildAdded, function(child)
 		if child.Name == "Blocking" then
 			blockedAt = os.clock()
-			readyAt = blockedAt + COOLDOWN
+			readyAt = blockedAt + missTime() + RECOVERY
 		elseif child.Name == "feintTrigger" then
 			feintAt = os.clock()
 			-- slower weapons open it later
@@ -11091,8 +11105,18 @@ function Ready.watch(trove, character)
 		end
 	end)
 	trove:Connect(character.ChildRemoved, function(child)
-		if child.Name == "Blocking" and os.clock() - blockedAt < WORKED then
-			readyAt = 0
+		if child.Name == "Blocking" then
+			local now = os.clock()
+			local lasted = now - blockedAt
+			if lasted < WORKED then
+				readyAt = 0
+			elseif lasted > MISS_SHORTEST and lasted < MISS_LONGEST then
+				table.insert(misses, lasted)
+				if #misses > 3 then
+					table.remove(misses, 1)
+				end
+				readyAt = now + RECOVERY
+			end
 		elseif child.Name == "feintTrigger" then
 			feintAt = nil
 		end
@@ -20492,7 +20516,7 @@ end
 
 __modules["Build"] = function()
 return {
-	Id = "0979865"
+	Id = "23c02ee"
 }
 end
 
